@@ -25,7 +25,12 @@ var allowed = map[string][]string{
 	"adapters/outbound/medium":     {module + "domain", module + "adapters/outbound/mediumhtml", "github.com/mmcdole/gofeed", "golang.org/x/net/html"},
 	"adapters/outbound/filesystem": {module + "domain"},
 	"adapters/outbound/browser":    {module + "domain"},
-	"adapters/outbound/clipboard":  {module + "domain", module + "adapters/outbound/mediumhtml"},
+	"adapters/outbound/excalidraw": {
+		module + "domain", "golang.org/x/image/font", "golang.org/x/image/font/gofont/gomono",
+		"golang.org/x/image/font/gofont/goregular", "golang.org/x/image/font/sfnt",
+		"golang.org/x/image/math/fixed", "golang.org/x/image/vector",
+	},
+	"adapters/outbound/clipboard": {module + "domain", module + "adapters/outbound/mediumhtml"},
 	// mediumhtml converts formats and does no I/O, so both adapters may share it.
 	"adapters/outbound/mediumhtml": {
 		"github.com/yuin/goldmark", "github.com/yuin/goldmark/ast", "github.com/yuin/goldmark/extension",

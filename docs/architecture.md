@@ -35,6 +35,7 @@ flowchart LR
     subgraph OUT["Outbound adapters"]
         rss["medium (RSS)"]
         fs["filesystem"]
+        ex["excalidraw"]
         br["browser"]
         cb["clipboard"]
     end
@@ -42,6 +43,7 @@ flowchart LR
     mcp --> domain
     rss --> domain
     fs --> domain
+    ex --> domain
     br --> domain
     cb --> domain
     main --> config
@@ -49,6 +51,7 @@ flowchart LR
     main --> services
     main --> rss
     main --> fs
+    main --> ex
     main --> br
     main --> cb
 ```
@@ -86,7 +89,8 @@ All paths except the composition root are under `internal/`.
 | `adapters/inbound/mcp` | Schemas, thin handlers, error translation | `services`, `domain`, MCP SDK |
 | `adapters/outbound/medium` | Fetch and parse RSS | `domain`, `mediumhtml`, gofeed, `x/net/html` |
 | `adapters/outbound/mediumhtml` | Convert Markdown to Medium's HTML and back; no I/O | goldmark, `x/net/html` |
-| `adapters/outbound/filesystem` | Markdown files, frontmatter, atomic writes | `domain`, standard library |
+| `adapters/outbound/filesystem` | A folder per draft with Markdown, frontmatter and images; atomic writes | `domain`, standard library |
+| `adapters/outbound/excalidraw` | Draw Excalidraw elements as PNG; no I/O | `domain`, `x/image` |
 | `adapters/outbound/browser` | Open allowed URLs | `domain`, standard library |
 | `adapters/outbound/clipboard` | Copy drafts as rich text | `domain`, `mediumhtml`, standard library |
 | `config` | Load and validate settings | Standard library |
@@ -100,6 +104,8 @@ Tests sit beside the code they cover. RSS fixtures live in `adapters/outbound/me
 | --- | --- | --- |
 | `ArticleRepository` | The network and the feed format | Another feed, or a cache in front of the RSS one |
 | `DraftRepository` | The disk and the file format | SQLite or a Git repository |
+| `ImageRepository` | Where a draft's images are kept; the filesystem adapter implements it together with `DraftRepository` | Object storage |
+| `DiagramRenderer` | Drawing, fonts and the PNG format | Excalidraw's own exporter in a browser |
 | `Browser` | Platform-specific launchers | Linux or Windows support |
 | `Clipboard` | Platform-specific programs | Other platforms |
 
@@ -110,7 +116,8 @@ Each one is also what lets the services be tested without a network, disk or des
 | Risk | Protection |
 | --- | --- |
 | Path traversal and unsafe filenames | Draft IDs allow only `a-z`, `0-9` and hyphens, and all file access goes through `os.Root`, which also refuses symbolic links that lead outside. |
-| Overwriting drafts | A finished temporary file is hard-linked into place, which fails if the name exists. Filesystems without hard links use an exclusive create instead. |
+| Overwriting drafts | A new draft is a finished temporary folder that is renamed into place, which fails if the name holds a draft. |
+| Oversized or hostile diagrams | JSON size, elements, points, text and coordinates are limited, the picture is at most 4,000 pixels a side, and drawing stops after 20 seconds. |
 | Reading by other users | New directories have mode `0700` and files `0600`. |
 | Arbitrary URLs | No tool accepts a URL. The browser adapter allows only `https://medium.com`. The feed comes from configuration, must be https, and may redirect only to https. Every connection, redirects included, must reach a public IP address, checked after DNS resolution, so neither a redirect nor a DNS answer can turn the fetch towards this machine or its local network (SSRF). |
 | Command injection | Programs are absolute paths fixed in the code, run without a shell. Draft text travels on standard input. |
@@ -122,7 +129,7 @@ Each one is also what lets the services be tested without a network, disk or des
 ## Adding a storage adapter
 
 1. Create a package under `internal/adapters/outbound/`, for example `sqlite`.
-2. Implement `Create`, `Get` and `List` as `ports.DraftRepository` documents them, including the `domain` errors they return.
+2. Implement `ports.DraftRepository` and `ports.ImageRepository` as they are documented, including the `domain` errors they return.
 3. Construct it in `cmd/mediumpilot/main.go` in place of `filesystem.NewDraftRepository`.
 4. Add the package and its imports to `internal/architecture_test.go`.
 

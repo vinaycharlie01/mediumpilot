@@ -19,6 +19,10 @@ Each row is a decision the code follows, with the main alternative.
 | 13 | No feed cache | Cache for a few minutes | Simpler, always current, and a person's use causes little traffic. |
 | 14 | One codec, `mediumhtml`, defines Medium's format in both directions, taken from the HTML Medium publishes in `content:encoded` | goldmark's HTML renderer for export and an HTML-to-Markdown library for import | Medium keeps a small subset of HTML and turns whitespace between tags into empty blocks. A single pair of functions, tested to round-trip byte for byte, keeps export and import in step. goldmark parses Markdown (CommonMark plus tables); `x/net/html` parses HTML as browsers do. A build-tagged test checks real feeds. |
 | 15 | Drafts carry up to 5 tags of at most 25 characters, stored in the frontmatter | Tags in the text | Medium sets tags in its publish dialog, not in the story, and accepts at most five. |
+| 16 | Each draft has a folder with `draft.md` and its images; older `<id>.md` files keep working and move into a folder with their first image | One flat folder for everything | A picture belongs to one draft, keeps the name used in the text, and is deleted and restored with it. |
+| 17 | MediumPilot draws the PNG itself from the Excalidraw elements | Excalidraw's exporter through Node or a browser | The Excalidraw connector returns no image file. A Go renderer keeps the single binary, works offline and needs no other program. It follows Excalidraw's style but not every pixel. |
+| 18 | A diagram is a `<<name.excalidraw.png>>` marker that stays visible in the pasted text | A Markdown image with a local path | Medium loads pasted images only from public URLs, so a local path would silently lose the picture. The marker shows where it goes. |
+| 19 | A blank line in a code block is copied with one space | Two line breaks in a row | Pasting code with blank lines split it into several blocks. A normal space, unlike a no-break space, does not break code that a reader copies. Import removes it again. |
 
 ## Dependencies
 
@@ -28,3 +32,6 @@ Each row is a decision the code follows, with the main alternative.
 | `github.com/mmcdole/gofeed` | v1.7.0 | Supports context, a custom HTTP client and `MaxByteSize`. Requires Go 1.26 or newer. |
 | `golang.org/x/net` | v0.65.0 | HTML5 parser and tokenizer for feed content. gofeed already depends on it. |
 | `github.com/yuin/goldmark` | v1.7.13 | CommonMark-compliant Markdown parser with GitHub tables; no dependencies of its own. |
+| `golang.org/x/image` | v0.49.0 | Rasterizer, font reader and the Go fonts, for diagrams. |
+
+The repository also contains the Excalifont font (`internal/adapters/outbound/excalidraw/font/`), under the SIL Open Font License 1.1 in the same folder.

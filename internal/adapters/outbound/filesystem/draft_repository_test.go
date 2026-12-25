@@ -80,7 +80,7 @@ func TestRoundTripPreservesTags(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(*got, want) {
 		t.Errorf("got %+v, %v\nwant %+v", got, err, want)
 	}
-	raw, err := os.ReadFile(filepath.Join(dir, "tagged.md"))
+	raw, err := os.ReadFile(filepath.Join(dir, "tagged", draftFile))
 	if err != nil || !strings.Contains(string(raw), "\ntags: [\"golang\",\"system\",\"AT&T\"]\n") {
 		t.Errorf("file = %q, %v", raw, err)
 	}
@@ -138,7 +138,8 @@ func TestFilesArePrivateAndClean(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantMode(t, dir, dirMode)
-	wantMode(t, filepath.Join(dir, "a.md"), fileMode)
+	wantMode(t, filepath.Join(dir, "a"), dirMode)
+	wantMode(t, filepath.Join(dir, "a", draftFile), fileMode)
 	entries, err := os.ReadDir(dir)
 	if err != nil || len(entries) != 1 {
 		t.Errorf("directory has %d entries, want only the draft (err = %v)", len(entries), err)
@@ -267,7 +268,7 @@ func TestUpdateReplacesDraft(t *testing.T) {
 	if !reflect.DeepEqual(*got, revised) {
 		t.Errorf("Get() = %+v, want %+v", *got, revised)
 	}
-	info, err := os.Stat(filepath.Join(dir, "update-me.md"))
+	info, err := os.Stat(filepath.Join(dir, "update-me", draftFile))
 	if err != nil || info.Mode().Perm() != fileMode {
 		t.Errorf("file mode = %v, %v", info, err)
 	}
@@ -303,7 +304,7 @@ func TestDeleteMovesDraftToTrash(t *testing.T) {
 	if err != nil || len(drafts) != 1 || drafts[0].ID != "keep" {
 		t.Errorf("List() = %+v, %v; want only keep", drafts, err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, trashDir, "remove.md")); err != nil {
+	if _, err := os.Stat(filepath.Join(dir, trashDir, "remove", draftFile)); err != nil {
 		t.Errorf("deleted draft not in trash: %v", err)
 	}
 	if err := repository.Delete(t.Context(), "remove"); !errors.Is(err, domain.ErrDraftNotFound) {
@@ -325,5 +326,137 @@ func TestDeleteRefusesSymlink(t *testing.T) {
 	}
 	if err := repository.Delete(t.Context(), "link"); !errors.Is(err, domain.ErrDraftCorrupt) {
 		t.Errorf("Delete(link) error = %v, want ErrDraftCorrupt", err)
+	}
+}
+
+// writeFlat stores a draft the way earlier versions did.
+func writeFlat(t *testing.T, dir string, draft domain.Draft) {
+	t.Helper()
+	data, err := encode(draft)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, draft.ID+flatExtension), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+const testImage = "flow.excalidraw.png"
+
+func TestImagesLiveNextToTheDraft(t *testing.T) {
+	repository, dir := newRepository(t)
+	if err := repository.Create(t.Context(), newDraft(t, "a", "T", "c")); err != nil {
+		t.Fatal(err)
+	}
+	for _, content := range []string{"first", "second"} { // the second replaces the first
+		if err := repository.SaveImage(t.Context(), "a", testImage, []byte(content)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "a", testImage))
+	if err != nil || string(data) != "second" {
+		t.Errorf("image = %q, %v", data, err)
+	}
+	wantMode(t, filepath.Join(dir, "a", testImage), fileMode)
+	if images, err := repository.ListImages(t.Context(), "a"); err != nil || !reflect.DeepEqual(images, []string{testImage}) {
+		t.Errorf("images = %q, %v", images, err)
+	}
+	if entries, _ := os.ReadDir(filepath.Join(dir, "a")); len(entries) != 2 {
+		t.Errorf("folder holds %d entries, want the draft and one image", len(entries))
+	}
+	if err := repository.Delete(t.Context(), "a"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, trashDir, "a", testImage)); err != nil {
+		t.Errorf("image did not go to the trash with its draft: %v", err)
+	}
+}
+
+func TestSaveImageRejectsBadInput(t *testing.T) {
+	repository, _ := newRepository(t)
+	if err := repository.Create(t.Context(), newDraft(t, "a", "T", "c")); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"", "x.png", "draft.md", "../x.excalidraw.png", "b/x.excalidraw.png", "x"} {
+		if err := repository.SaveImage(t.Context(), "a", name, nil); !errors.Is(err, domain.ErrInvalid) {
+			t.Errorf("SaveImage(%q) err = %v, want ErrInvalid", name, err)
+		}
+	}
+	if err := repository.SaveImage(t.Context(), "missing", testImage, nil); !errors.Is(err, domain.ErrDraftNotFound) {
+		t.Errorf("err = %v, want ErrDraftNotFound", err)
+	}
+}
+
+func TestFlatDraftStillWorks(t *testing.T) {
+	for _, id := range []string{"old", "draft"} { // "draft" could be confused with draft.md
+		t.Run(id, func(t *testing.T) {
+			repository, dir := newRepository(t)
+			want := newDraft(t, id, "T", "first")
+			writeFlat(t, dir, want)
+
+			if err := repository.Create(t.Context(), want); !errors.Is(err, domain.ErrDraftExists) {
+				t.Errorf("Create err = %v, want ErrDraftExists", err)
+			}
+			if images, err := repository.ListImages(t.Context(), id); err != nil || len(images) != 0 {
+				t.Errorf("images = %q, %v", images, err)
+			}
+			want.Content = "second"
+			if err := repository.Update(t.Context(), want); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(filepath.Join(dir, id+flatExtension)); err != nil {
+				t.Errorf("update moved the file: %v", err)
+			}
+
+			// The first image moves the draft into a folder.
+			if err := repository.SaveImage(t.Context(), id, testImage, []byte("png")); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := repository.Get(t.Context(), id); err != nil || !reflect.DeepEqual(*got, want) {
+				t.Errorf("draft = %+v, %v", got, err)
+			}
+			if drafts, err := repository.List(t.Context()); err != nil || len(drafts) != 1 {
+				t.Errorf("List = %+v, %v; want one draft", drafts, err)
+			}
+			if _, err := os.Stat(filepath.Join(dir, id, draftFile)); err != nil {
+				t.Errorf("draft is not in its folder: %v", err)
+			}
+		})
+	}
+}
+
+func TestDeleteFlatDraftTwice(t *testing.T) {
+	repository, dir := newRepository(t)
+	for range 2 { // deleted, restored by copying, and deleted again
+		writeFlat(t, dir, newDraft(t, "old", "T", "c"))
+		if err := repository.Delete(t.Context(), "old"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 {
+		if err := repository.Create(t.Context(), newDraft(t, "new", "T", "c")); err != nil {
+			t.Fatal(err)
+		}
+		if err := repository.Delete(t.Context(), "new"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if entries, _ := filepath.Glob(filepath.Join(dir, trashDir, "new*")); len(entries) != 2 {
+		t.Errorf("trash holds %q, want both versions", entries)
+	}
+}
+
+func TestSymlinkedFolderCannotLeaveDirectory(t *testing.T) {
+	repository, dir := newRepository(t)
+	outside := t.TempDir()
+	writeFlat(t, outside, newDraft(t, "draft", "Secret", "outside")) // outside/draft.md
+	if err := os.Symlink(outside, filepath.Join(dir, "link")); err != nil {
+		t.Skip("no symlinks here:", err)
+	}
+	if draft, err := repository.Get(t.Context(), "link"); err == nil {
+		t.Errorf("read %q through a symlink", draft.Content)
+	}
+	if err := repository.SaveImage(t.Context(), "link", testImage, []byte("x")); err == nil {
+		t.Error("wrote an image through a symlink")
 	}
 }

@@ -1,4 +1,11 @@
-// Package filesystem stores each draft as a Markdown file with frontmatter.
+// Package filesystem stores each draft in a folder of its own: draft.md, a
+// Markdown file with frontmatter, and the images that belong to it.
+//
+//	drafts/20260102-my-post-x1/draft.md
+//	drafts/20260102-my-post-x1/request-flow.excalidraw.png
+//
+// Earlier versions wrote drafts/<id>.md. Such a draft still works where it is,
+// and moves into a folder when it gets its first image.
 package filesystem
 
 import (
@@ -10,6 +17,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
+	"path"
 	"slices"
 	"strings"
 
@@ -17,8 +25,9 @@ import (
 )
 
 const (
-	extension = ".md"
-	trashDir  = ".trash" // deleted drafts; List reads only the top level
+	draftFile     = "draft.md"
+	flatExtension = ".md"    // of a draft without a folder
+	trashDir      = ".trash" // deleted drafts; List skips it
 
 	// Drafts are private writing, so only the owner gets access.
 	dirMode  fs.FileMode = 0o700
@@ -50,7 +59,9 @@ func NewDraftRepository(dir string, logger *slog.Logger) (*DraftRepository, erro
 // Close releases the directory.
 func (r *DraftRepository) Close() error { return r.root.Close() }
 
-// Create writes a new draft file, or returns domain.ErrDraftExists.
+// Create writes a new draft, or returns domain.ErrDraftExists. The folder is
+// finished under a temporary name first, so a draft appears complete or not at
+// all, and renaming never replaces a folder that has files in it.
 func (r *DraftRepository) Create(ctx context.Context, draft domain.Draft) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -62,11 +73,26 @@ func (r *DraftRepository) Create(ctx context.Context, draft domain.Draft) error 
 	if err != nil {
 		return err
 	}
-	if err := r.writeNew(filename(draft.ID), data); err != nil {
+	if _, err := r.locate(draft.ID); !errors.Is(err, domain.ErrDraftNotFound) {
+		if err != nil {
+			return err
+		}
+		return domain.ErrDraftExists
+	}
+	temporary := temporaryName()
+	if err := r.root.Mkdir(temporary, dirMode); err != nil {
+		return fmt.Errorf("create draft folder: %w", err)
+	}
+	err = r.writeExclusive(path.Join(temporary, draftFile), data)
+	if err == nil {
+		err = r.root.Rename(temporary, draft.ID)
+	}
+	if err != nil {
+		cleanup := r.root.RemoveAll(temporary)
 		if errors.Is(err, fs.ErrExist) {
 			return domain.ErrDraftExists
 		}
-		return fmt.Errorf("write draft: %w", err)
+		return errors.Join(fmt.Errorf("write draft: %w", err), cleanup)
 	}
 	r.logger.InfoContext(ctx, "draft created", "id", draft.ID, "bytes", len(data))
 	return nil
@@ -96,14 +122,16 @@ func (r *DraftRepository) List(ctx context.Context) ([]domain.Draft, error) {
 		return nil, fmt.Errorf("read drafts directory: %w", err)
 	}
 	drafts := make([]domain.Draft, 0, len(entries))
+	seen := map[string]bool{}
 	for _, entry := range entries {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		id, ok := strings.CutSuffix(entry.Name(), extension)
-		if !ok || domain.ValidateDraftID(id) != nil {
+		id, flat := strings.CutSuffix(entry.Name(), flatExtension)
+		if flat == entry.IsDir() || domain.ValidateDraftID(id) != nil || seen[id] {
 			continue
 		}
+		seen[id] = true
 		draft, err := r.read(id)
 		if err != nil {
 			r.logger.WarnContext(ctx, "draft skipped", "id", id, "error", err)
@@ -115,8 +143,7 @@ func (r *DraftRepository) List(ctx context.Context) ([]domain.Draft, error) {
 	return drafts, nil
 }
 
-// Update replaces the file of an existing draft. Readers see the old file or
-// the new one, never a partial write.
+// Update replaces the text of an existing draft and leaves its images alone.
 func (r *DraftRepository) Update(ctx context.Context, draft domain.Draft) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -124,26 +151,23 @@ func (r *DraftRepository) Update(ctx context.Context, draft domain.Draft) error 
 	if err := draft.Validate(); err != nil {
 		return err
 	}
-	if err := r.exists(draft.ID); err != nil {
+	name, err := r.locate(draft.ID)
+	if err != nil {
 		return err
 	}
 	data, err := encode(draft)
 	if err != nil {
 		return err
 	}
-	temporary := ".tmp-" + rand.Text()
-	if err := r.writeExclusive(temporary, data); err != nil {
-		return fmt.Errorf("write draft: %w", err)
-	}
-	if err := r.root.Rename(temporary, filename(draft.ID)); err != nil {
-		return errors.Join(fmt.Errorf("replace draft: %w", err), r.root.Remove(temporary))
+	if err := r.writeReplacing(name, data); err != nil {
+		return fmt.Errorf("replace draft: %w", err)
 	}
 	r.logger.InfoContext(ctx, "draft updated", "id", draft.ID, "bytes", len(data))
 	return nil
 }
 
-// Delete moves the draft file into the trash folder inside the drafts
-// directory, from where a person can move it back.
+// Delete moves the draft with its images into the trash folder inside the
+// drafts directory, from where a person can move it back.
 func (r *DraftRepository) Delete(ctx context.Context, id string) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -151,56 +175,125 @@ func (r *DraftRepository) Delete(ctx context.Context, id string) error {
 	if err := domain.ValidateDraftID(id); err != nil {
 		return err
 	}
-	if err := r.exists(id); err != nil {
+	name, err := r.locate(id)
+	if err != nil {
 		return err
+	}
+	if name == folderPath(id) {
+		name = id // the whole folder
 	}
 	if err := r.root.Mkdir(trashDir, dirMode); err != nil && !errors.Is(err, fs.ErrExist) {
 		return fmt.Errorf("create trash folder: %w", err)
 	}
-	if err := r.root.Rename(filename(id), trashDir+"/"+filename(id)); err != nil {
+	err = r.root.Rename(name, path.Join(trashDir, name))
+	if errors.Is(err, fs.ErrExist) { // deleted, restored by copying, and deleted again
+		err = r.root.Rename(name, path.Join(trashDir, name+"-"+strings.ToLower(rand.Text())))
+	}
+	if err != nil {
 		return fmt.Errorf("move draft to trash: %w", err)
 	}
 	r.logger.InfoContext(ctx, "draft deleted", "id", id, "trash", trashDir)
 	return nil
 }
 
-// exists reports domain.ErrDraftNotFound unless id names a regular file.
-func (r *DraftRepository) exists(id string) error {
-	info, err := r.root.Lstat(filename(id))
-	if errors.Is(err, fs.ErrNotExist) {
-		return domain.ErrDraftNotFound
+// SaveImage writes an image into the draft's folder, replacing one of the same name.
+func (r *DraftRepository) SaveImage(ctx context.Context, draftID, file string, png []byte) error {
+	if err := ctx.Err(); err != nil {
+		return err
 	}
+	if err := domain.ValidateDraftID(draftID); err != nil {
+		return err
+	}
+	if name, err := domain.DiagramFile(file); err != nil || name != file {
+		return &domain.ValidationError{Field: "image name", Reason: "must be a diagram file name"}
+	}
+	name, err := r.locate(draftID)
 	if err != nil {
-		return fmt.Errorf("stat draft: %w", err)
+		return err
 	}
-	if !info.Mode().IsRegular() {
-		return fmt.Errorf("%w: not a regular file", domain.ErrDraftCorrupt)
+	if name != folderPath(draftID) {
+		if err := r.moveIntoFolder(draftID, name); err != nil {
+			return fmt.Errorf("move draft into a folder: %w", err)
+		}
 	}
+	if err := r.writeReplacing(path.Join(draftID, file), png); err != nil {
+		return fmt.Errorf("write image: %w", err)
+	}
+	r.logger.InfoContext(ctx, "image saved", "draft", draftID, "file", file, "bytes", len(png))
 	return nil
 }
 
-func (r *DraftRepository) read(id string) (domain.Draft, error) {
-	// Checked before opening: opening a named pipe would block forever.
-	info, err := r.root.Stat(filename(id))
-	if errors.Is(err, fs.ErrNotExist) {
-		return domain.Draft{}, domain.ErrDraftNotFound
+// ListImages returns the names of the images in the draft's folder, sorted.
+func (r *DraftRepository) ListImages(ctx context.Context, draftID string) ([]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
+	if err := domain.ValidateDraftID(draftID); err != nil {
+		return nil, err
+	}
+	name, err := r.locate(draftID)
 	if err != nil {
-		return domain.Draft{}, fmt.Errorf("stat draft: %w", err)
+		return nil, err
 	}
-	if !info.Mode().IsRegular() || info.Size() > maxFileBytes {
-		return domain.Draft{}, fmt.Errorf("%w: not a regular file of an acceptable size", domain.ErrDraftCorrupt)
+	if name != folderPath(draftID) {
+		return nil, nil
 	}
-	file, err := r.root.Open(filename(id))
+	entries, err := fs.ReadDir(r.root.FS(), draftID)
+	if err != nil {
+		return nil, fmt.Errorf("read draft folder: %w", err)
+	}
+	var files []string
+	for _, entry := range entries {
+		if entry.Type().IsRegular() && strings.HasSuffix(entry.Name(), domain.DiagramExtension) {
+			files = append(files, entry.Name())
+		}
+	}
+	return files, nil
+}
+
+func (r *DraftRepository) moveIntoFolder(id, flat string) error {
+	if err := r.root.Mkdir(id, dirMode); err != nil && !errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	return r.root.Rename(flat, folderPath(id))
+}
+
+// locate returns the path of a draft's text, or domain.ErrDraftNotFound.
+func (r *DraftRepository) locate(id string) (string, error) {
+	for _, name := range []string{folderPath(id), id + flatExtension} {
+		info, err := r.root.Lstat(name)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return "", fmt.Errorf("stat draft: %w", err)
+		}
+		// Also refuses a named pipe, which would block forever when opened.
+		if !info.Mode().IsRegular() {
+			return "", fmt.Errorf("%w: not a regular file", domain.ErrDraftCorrupt)
+		}
+		return name, nil
+	}
+	return "", domain.ErrDraftNotFound
+}
+
+func (r *DraftRepository) read(id string) (domain.Draft, error) {
+	name, err := r.locate(id)
+	if err != nil {
+		return domain.Draft{}, err
+	}
+	file, err := r.root.Open(name)
 	if err != nil {
 		return domain.Draft{}, fmt.Errorf("open draft: %w", err)
 	}
 	defer func() { _ = file.Close() }() // nothing to lose on a read-only file
 
-	// The limit holds even if the file grew after Stat.
-	data, err := io.ReadAll(io.LimitReader(file, maxFileBytes))
+	data, err := io.ReadAll(io.LimitReader(file, maxFileBytes+1))
 	if err != nil {
 		return domain.Draft{}, fmt.Errorf("read draft: %w", err)
+	}
+	if len(data) > maxFileBytes {
+		return domain.Draft{}, fmt.Errorf("%w: too large", domain.ErrDraftCorrupt)
 	}
 	draft, err := decode(id, data)
 	if err != nil {
@@ -210,25 +303,17 @@ func (r *DraftRepository) read(id string) (domain.Draft, error) {
 	return draft, nil
 }
 
-// writeNew makes the file appear complete or not at all. It links a finished
-// temporary file into place, because a rename would replace an existing draft.
-func (r *DraftRepository) writeNew(name string, data []byte) error {
-	temporary := ".tmp-" + rand.Text()
+// writeReplacing puts a complete file at name, replacing an existing one.
+// Readers see the old file or the new one, never a partial write.
+func (r *DraftRepository) writeReplacing(name string, data []byte) error {
+	temporary := temporaryName()
 	if err := r.writeExclusive(temporary, data); err != nil {
 		return err
 	}
-	defer func() {
-		if err := r.root.Remove(temporary); err != nil {
-			r.logger.Warn("temporary file not removed", "error", err)
-		}
-	}()
-	err := r.root.Link(temporary, name)
-	if err == nil || errors.Is(err, fs.ErrExist) {
-		return err
+	if err := r.root.Rename(temporary, name); err != nil {
+		return errors.Join(err, r.root.Remove(temporary))
 	}
-	// Some filesystems have no hard links. This still never overwrites, but a
-	// crash in the middle can leave a partial file.
-	return r.writeExclusive(name, data)
+	return nil
 }
 
 // writeExclusive fails if name exists and removes the file after a failed write.
@@ -247,4 +332,8 @@ func (r *DraftRepository) writeExclusive(name string, data []byte) error {
 	return nil
 }
 
-func filename(id string) string { return id + extension }
+// folderPath is where a draft's text is, unless the draft is a flat file.
+func folderPath(id string) string { return path.Join(id, draftFile) }
+
+// temporaryName is no valid draft ID, so List never shows a leftover.
+func temporaryName() string { return ".tmp-" + rand.Text() }

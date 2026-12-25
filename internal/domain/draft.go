@@ -57,7 +57,6 @@ func NewDraft(id, title, content string, tags []string, at time.Time) (Draft, er
 	return draft, nil
 }
 
-// Validate checks every invariant of a draft.
 // DraftChange lists the fields to replace in a draft; a nil field is kept.
 // A non-nil empty Tags clears the tags.
 type DraftChange struct {
@@ -92,6 +91,7 @@ func (d Draft) Revise(change DraftChange, at time.Time) (Draft, error) {
 	return revised, nil
 }
 
+// Validate checks every invariant of a draft.
 func (d Draft) Validate() error {
 	if err := ValidateDraftID(d.ID); err != nil {
 		return err

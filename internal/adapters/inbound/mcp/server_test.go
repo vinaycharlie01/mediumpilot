@@ -26,6 +26,7 @@ type fakeWorld struct {
 	copied   string
 	opened   string
 	desktop  error
+	elements string // last diagram drawn
 }
 
 func (f *fakeWorld) List(context.Context, int) ([]domain.Article, error) {
@@ -55,7 +56,22 @@ func (f *fakeWorld) Open(_ context.Context, url string) error {
 	return f.desktop
 }
 
-type fakeDrafts struct{ drafts []domain.Draft }
+type fakeDrafts struct {
+	drafts []domain.Draft
+	images []string
+}
+
+func (f *fakeDrafts) SaveImage(_ context.Context, _, file string, _ []byte) error {
+	f.images = append(f.images, file)
+	return nil
+}
+
+func (f *fakeDrafts) ListImages(context.Context, string) ([]string, error) { return f.images, nil }
+
+func (f *fakeWorld) Render(_ context.Context, elements string) (domain.Diagram, error) {
+	f.elements = elements
+	return domain.Diagram{Width: 2, Height: 1}, nil
+}
 
 func (f *fakeDrafts) Create(_ context.Context, draft domain.Draft) error {
 	f.drafts = append(f.drafts, draft)
@@ -104,7 +120,8 @@ func connect(t *testing.T, world *fakeWorld) *sdk.ClientSession {
 		articles,
 		draftService,
 		services.NewImportService(articles, draftService),
-		services.NewPublishingService(drafts, world, world),
+		services.NewDiagramService(drafts, drafts, world),
+		services.NewPublishingService(drafts, drafts, world, world),
 		slog.New(slog.DiscardHandler),
 	)
 	clientSide, serverSide := sdk.NewInMemoryTransports()
@@ -173,7 +190,7 @@ func TestToolsAreRegistered(t *testing.T) {
 	want := []string{
 		"medium_copy_draft", "medium_create_draft", "medium_delete_draft", "medium_get_article", "medium_get_articles",
 		"medium_import_article", "medium_list_drafts", "medium_open_editor", "medium_prepare_publish", "medium_read_draft",
-		"medium_search_articles", "medium_update_draft",
+		"medium_save_diagram", "medium_search_articles", "medium_update_draft",
 	}
 	if !slices.Equal(names, want) {
 		t.Errorf("tools = %v\nwant    %v", names, want)
@@ -337,5 +354,28 @@ func TestUnsupportedDesktop(t *testing.T) {
 	session := connect(t, &fakeWorld{desktop: domain.ErrUnsupportedPlatform})
 	if result := call(t, session, "medium_open_editor", nil); !result.IsError || !strings.Contains(text(result), "not supported") {
 		t.Errorf("result = %q", text(result))
+	}
+}
+
+func TestDiagramFlow(t *testing.T) {
+	world := &fakeWorld{}
+	session := connect(t, world)
+	created := structured[draftSummary](t, session, "medium_create_draft", map[string]any{"title": "T", "content": "<<flow.excalidraw.png>>"})
+	if !slices.Equal(created.Diagrams, []string{"flow.excalidraw.png"}) {
+		t.Errorf("diagrams = %v", created.Diagrams)
+	}
+	id := map[string]any{"id": created.ID}
+	if prepared := structured[preparedOutput](t, session, "medium_prepare_publish", id); len(prepared.Missing) != 1 {
+		t.Errorf("missing = %v, want the diagram that is not drawn", prepared.Missing)
+	}
+	// Both ways a model may send the elements reach the renderer as JSON.
+	for _, elements := range []any{`[{"type":"text"}]`, []any{map[string]any{"type": "text"}}} {
+		saved := structured[savedDiagramOutput](t, session, "medium_save_diagram", map[string]any{"draft_id": created.ID, "name": "flow", "elements": elements})
+		if !saved.InDraft || saved.File != "flow.excalidraw.png" || world.elements != `[{"type":"text"}]` {
+			t.Errorf("saved = %+v, elements = %q", saved, world.elements)
+		}
+	}
+	if prepared := structured[preparedOutput](t, session, "medium_prepare_publish", id); len(prepared.Missing) != 0 || len(prepared.Diagrams) != 1 {
+		t.Errorf("prepared = %+v", prepared)
 	}
 }

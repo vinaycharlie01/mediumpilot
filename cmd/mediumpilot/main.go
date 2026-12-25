@@ -19,6 +19,7 @@ import (
 	"github.com/vinaycharlie01/mediumpilot/internal/adapters/inbound/mcp"
 	"github.com/vinaycharlie01/mediumpilot/internal/adapters/outbound/browser"
 	"github.com/vinaycharlie01/mediumpilot/internal/adapters/outbound/clipboard"
+	"github.com/vinaycharlie01/mediumpilot/internal/adapters/outbound/excalidraw"
 	"github.com/vinaycharlie01/mediumpilot/internal/adapters/outbound/filesystem"
 	"github.com/vinaycharlie01/mediumpilot/internal/adapters/outbound/medium"
 	"github.com/vinaycharlie01/mediumpilot/internal/application/services"
@@ -63,6 +64,10 @@ func run() (err error) {
 	}
 	defer func() { err = errors.Join(err, drafts.Close()) }()
 
+	renderer, err := excalidraw.NewRenderer()
+	if err != nil {
+		return err
+	}
 	articles := medium.NewRSSRepository(feedURL, cfg.HTTPTimeout, logger)
 	desktopBrowser := browser.New(runtime.GOOS, browser.Exec, logger)
 	desktopClipboard := clipboard.New(runtime.GOOS, clipboard.Exec, logger)
@@ -74,7 +79,8 @@ func run() (err error) {
 		articleService,
 		draftService,
 		services.NewImportService(articleService, draftService),
-		services.NewPublishingService(drafts, desktopBrowser, desktopClipboard),
+		services.NewDiagramService(drafts, drafts, renderer),
+		services.NewPublishingService(drafts, drafts, desktopBrowser, desktopClipboard),
 		logger,
 	)
 
