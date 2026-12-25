@@ -87,7 +87,7 @@ Set at most one of the four feeds. Without a feed, the article tools explain wha
 
 ## Limitations
 
-- RSS is read-only and returns only the feed's most recent posts. Search covers those posts, not all of Medium.
+- RSS is read-only and returns only the most recent posts, about 10 per feed when tested. Search covers those posts, not all of Medium.
 - An article is a plain-text excerpt of at most 4,000 characters. Member-only stories may contain much less.
 - Medium's editor may show pasted Markdown literally, so check headings, links and code blocks after pasting.
 - Drafts are never changed or deleted by MediumPilot. Edit the files in `~/.mediumpilot/drafts/` with any editor.
