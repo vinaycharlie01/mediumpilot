@@ -18,6 +18,7 @@ type PreparedDraft struct {
 	DraftID   string
 	Title     string
 	Markdown  string
+	Tags      []string // for Medium's publish dialog; not part of the text
 	WordCount int
 	NextSteps []string
 }
@@ -42,21 +43,28 @@ func (s *PublishingService) PrepareDraft(ctx context.Context, id string) (Prepar
 	if err != nil {
 		return PreparedDraft{}, err
 	}
+	steps := []string{
+		"Copy the prepared draft to the clipboard.",
+		"Open the Medium editor and sign in if asked.",
+		"Paste into the story body: the draft is copied as formatted text. Check headings, links, images and code blocks; " +
+			"to embed a video, put the cursor at the end of its link on its own line and press Enter.",
+	}
+	if len(draft.Tags) > 0 {
+		steps = append(steps, "In Medium's publish dialog, add the tags: "+strings.Join(draft.Tags, ", ")+".")
+	}
+	steps = append(steps, "Review the story and publish it yourself on Medium.")
 	return PreparedDraft{
 		DraftID:   draft.ID,
 		Title:     draft.Title,
 		Markdown:  withTitle(draft),
+		Tags:      draft.Tags,
 		WordCount: len(strings.Fields(draft.Content)),
-		NextSteps: []string{
-			"Copy the prepared draft to the clipboard.",
-			"Open the Medium editor and sign in if asked.",
-			"Paste the text and check headings, links, images and code blocks: Medium may show Markdown syntax literally.",
-			"Review the story and publish it yourself on Medium.",
-		},
+		NextSteps: steps,
 	}, nil
 }
 
-// CopyDraftToClipboard prepares a draft and puts its Markdown on the clipboard.
+// CopyDraftToClipboard prepares a draft and puts it on the clipboard. The
+// clipboard adapter chooses the formats, such as rich text for Medium.
 func (s *PublishingService) CopyDraftToClipboard(ctx context.Context, id string) (PreparedDraft, error) {
 	prepared, err := s.PrepareDraft(ctx, id)
 	if err != nil {

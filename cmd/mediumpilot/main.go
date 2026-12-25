@@ -67,10 +67,13 @@ func run() (err error) {
 	desktopBrowser := browser.New(runtime.GOOS, browser.Exec, logger)
 	desktopClipboard := clipboard.New(runtime.GOOS, clipboard.Exec, logger)
 
+	articleService := services.NewArticleService(articles)
+	draftService := services.NewDraftService(drafts, time.Now, randomSuffix)
 	server := mcp.NewServer(
 		version,
-		services.NewArticleService(articles),
-		services.NewDraftService(drafts, time.Now, randomSuffix),
+		articleService,
+		draftService,
+		services.NewImportService(articleService, draftService),
 		services.NewPublishingService(drafts, desktopBrowser, desktopClipboard),
 		logger,
 	)

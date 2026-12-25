@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -31,7 +32,7 @@ func newRepository(t *testing.T) (*DraftRepository, string) {
 
 func newDraft(t *testing.T, id, title, content string) domain.Draft {
 	t.Helper()
-	draft, err := domain.NewDraft(id, title, content, testTime)
+	draft, err := domain.NewDraft(id, title, content, nil, testTime)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,10 +60,42 @@ func TestRoundTripPreservesDraft(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if *got != want {
+			if !reflect.DeepEqual(*got, want) {
 				t.Errorf("got  %+v\nwant %+v", *got, want)
 			}
 		})
+	}
+}
+
+func TestRoundTripPreservesTags(t *testing.T) {
+	repository, dir := newRepository(t)
+	want, err := domain.NewDraft("tagged", "T", "Body", []string{"golang", "system", "AT&T"}, testTime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repository.Create(t.Context(), want); err != nil {
+		t.Fatal(err)
+	}
+	got, err := repository.Get(t.Context(), "tagged")
+	if err != nil || !reflect.DeepEqual(*got, want) {
+		t.Errorf("got %+v, %v\nwant %+v", got, err, want)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "tagged.md"))
+	if err != nil || !strings.Contains(string(raw), "\ntags: [\"golang\",\"system\",\"AT&T\"]\n") {
+		t.Errorf("file = %q, %v", raw, err)
+	}
+}
+
+func TestHandTypedTags(t *testing.T) {
+	for _, line := range []string{
+		`Go,  System Design , go`,
+		`[Go, "System Design", 'go']`,
+		`["Go","System Design"]`,
+	} {
+		draft, err := decode("d", []byte("---\ntitle: T\ntags: "+line+"\ncreated_at: 2026-01-02T03:04:05Z\nupdated_at: 2026-01-02T03:04:05Z\n---\n\nBody"))
+		if err != nil || !reflect.DeepEqual(draft.Tags, []string{"Go", "System Design"}) {
+			t.Errorf("tags: %s gave %q, err = %v", line, draft.Tags, err)
+		}
 	}
 }
 
@@ -196,7 +229,7 @@ func TestReadsHandEditedFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	draft, err := repository.Get(t.Context(), "edited")
-	if err != nil || draft.Title != "Plain title" || draft.Content != "Body" {
+	if err != nil || draft.Title != "Plain title" || draft.Content != "Body" || !reflect.DeepEqual(draft.Tags, []string{"go"}) {
 		t.Errorf("draft = %+v, err = %v", draft, err)
 	}
 }
@@ -210,5 +243,87 @@ func TestCancelledContext(t *testing.T) {
 	}
 	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
 		t.Errorf("%d files were written", len(entries))
+	}
+}
+
+func TestUpdateReplacesDraft(t *testing.T) {
+	repository, dir := newRepository(t)
+	draft := newDraft(t, "update-me", "Title", "old")
+	if err := repository.Create(t.Context(), draft); err != nil {
+		t.Fatal(err)
+	}
+	content, tags := "new body", []string{"go"}
+	revised, err := draft.Revise(domain.DraftChange{Content: &content, Tags: &tags}, testTime.Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repository.Update(t.Context(), revised); err != nil {
+		t.Fatal(err)
+	}
+	got, err := repository.Get(t.Context(), "update-me")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(*got, revised) {
+		t.Errorf("Get() = %+v, want %+v", *got, revised)
+	}
+	info, err := os.Stat(filepath.Join(dir, "update-me.md"))
+	if err != nil || info.Mode().Perm() != fileMode {
+		t.Errorf("file mode = %v, %v", info, err)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 1 {
+		t.Errorf("directory holds %d entries, want only the draft (no temporary file)", len(entries))
+	}
+}
+
+func TestUpdateMissingDraft(t *testing.T) {
+	repository, dir := newRepository(t)
+	if err := repository.Update(t.Context(), newDraft(t, "missing", "Title", "x")); !errors.Is(err, domain.ErrDraftNotFound) {
+		t.Fatalf("Update() error = %v, want ErrDraftNotFound", err)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+		t.Errorf("Update of a missing draft left %d files", len(entries))
+	}
+}
+
+func TestDeleteMovesDraftToTrash(t *testing.T) {
+	repository, dir := newRepository(t)
+	for _, id := range []string{"keep", "remove"} {
+		if err := repository.Create(t.Context(), newDraft(t, id, "Title", "body")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := repository.Delete(t.Context(), "remove"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repository.Get(t.Context(), "remove"); !errors.Is(err, domain.ErrDraftNotFound) {
+		t.Errorf("Get() after Delete error = %v, want ErrDraftNotFound", err)
+	}
+	drafts, err := repository.List(t.Context())
+	if err != nil || len(drafts) != 1 || drafts[0].ID != "keep" {
+		t.Errorf("List() = %+v, %v; want only keep", drafts, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, trashDir, "remove.md")); err != nil {
+		t.Errorf("deleted draft not in trash: %v", err)
+	}
+	if err := repository.Delete(t.Context(), "remove"); !errors.Is(err, domain.ErrDraftNotFound) {
+		t.Errorf("second Delete() error = %v, want ErrDraftNotFound", err)
+	}
+	if err := repository.Delete(t.Context(), "../keep"); !errors.Is(err, domain.ErrInvalid) {
+		t.Errorf("Delete(../keep) error = %v, want ErrInvalid", err)
+	}
+}
+
+func TestDeleteRefusesSymlink(t *testing.T) {
+	repository, dir := newRepository(t)
+	outside := filepath.Join(t.TempDir(), "outside.md")
+	if err := os.WriteFile(outside, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, "link.md")); err != nil {
+		t.Fatal(err)
+	}
+	if err := repository.Delete(t.Context(), "link"); !errors.Is(err, domain.ErrDraftCorrupt) {
+		t.Errorf("Delete(link) error = %v, want ErrDraftCorrupt", err)
 	}
 }

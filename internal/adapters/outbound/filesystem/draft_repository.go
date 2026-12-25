@@ -18,6 +18,7 @@ import (
 
 const (
 	extension = ".md"
+	trashDir  = ".trash" // deleted drafts; List reads only the top level
 
 	// Drafts are private writing, so only the owner gets access.
 	dirMode  fs.FileMode = 0o700
@@ -112,6 +113,70 @@ func (r *DraftRepository) List(ctx context.Context) ([]domain.Draft, error) {
 	}
 	slices.SortStableFunc(drafts, func(a, b domain.Draft) int { return b.UpdatedAt.Compare(a.UpdatedAt) })
 	return drafts, nil
+}
+
+// Update replaces the file of an existing draft. Readers see the old file or
+// the new one, never a partial write.
+func (r *DraftRepository) Update(ctx context.Context, draft domain.Draft) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := draft.Validate(); err != nil {
+		return err
+	}
+	if err := r.exists(draft.ID); err != nil {
+		return err
+	}
+	data, err := encode(draft)
+	if err != nil {
+		return err
+	}
+	temporary := ".tmp-" + rand.Text()
+	if err := r.writeExclusive(temporary, data); err != nil {
+		return fmt.Errorf("write draft: %w", err)
+	}
+	if err := r.root.Rename(temporary, filename(draft.ID)); err != nil {
+		return errors.Join(fmt.Errorf("replace draft: %w", err), r.root.Remove(temporary))
+	}
+	r.logger.InfoContext(ctx, "draft updated", "id", draft.ID, "bytes", len(data))
+	return nil
+}
+
+// Delete moves the draft file into the trash folder inside the drafts
+// directory, from where a person can move it back.
+func (r *DraftRepository) Delete(ctx context.Context, id string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := domain.ValidateDraftID(id); err != nil {
+		return err
+	}
+	if err := r.exists(id); err != nil {
+		return err
+	}
+	if err := r.root.Mkdir(trashDir, dirMode); err != nil && !errors.Is(err, fs.ErrExist) {
+		return fmt.Errorf("create trash folder: %w", err)
+	}
+	if err := r.root.Rename(filename(id), trashDir+"/"+filename(id)); err != nil {
+		return fmt.Errorf("move draft to trash: %w", err)
+	}
+	r.logger.InfoContext(ctx, "draft deleted", "id", id, "trash", trashDir)
+	return nil
+}
+
+// exists reports domain.ErrDraftNotFound unless id names a regular file.
+func (r *DraftRepository) exists(id string) error {
+	info, err := r.root.Lstat(filename(id))
+	if errors.Is(err, fs.ErrNotExist) {
+		return domain.ErrDraftNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("stat draft: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("%w: not a regular file", domain.ErrDraftCorrupt)
+	}
+	return nil
 }
 
 func (r *DraftRepository) read(id string) (domain.Draft, error) {

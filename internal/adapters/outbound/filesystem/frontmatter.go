@@ -25,6 +25,13 @@ func encode(draft domain.Draft) ([]byte, error) {
 	b.WriteString(delimiter)
 	fmt.Fprintf(&b, "id: %s\n", draft.ID)
 	fmt.Fprintf(&b, "title: %s\n", title)
+	if len(draft.Tags) > 0 {
+		tags, err := quote(draft.Tags)
+		if err != nil {
+			return nil, err
+		}
+		fmt.Fprintf(&b, "tags: %s\n", tags)
+	}
 	fmt.Fprintf(&b, "created_at: %s\n", draft.CreatedAt.Format(time.RFC3339Nano))
 	fmt.Fprintf(&b, "updated_at: %s\n", draft.UpdatedAt.Format(time.RFC3339Nano))
 	b.WriteString(delimiter + "\n")
@@ -81,6 +88,8 @@ func setField(draft *domain.Draft, text string) error {
 	switch strings.TrimSpace(key) {
 	case "title":
 		draft.Title, err = unquote(value)
+	case "tags":
+		draft.Tags, err = unquoteList(value)
 	case "created_at":
 		draft.CreatedAt, err = time.Parse(time.RFC3339Nano, value)
 	case "updated_at":
@@ -92,14 +101,39 @@ func setField(draft *domain.Draft, text string) error {
 	return nil // other keys belong to the user's own tools
 }
 
-func quote(text string) (string, error) {
+// quote writes a string or a list of strings as JSON on one line.
+func quote(value any) (string, error) {
 	var b strings.Builder
 	encoder := json.NewEncoder(&b)
 	encoder.SetEscapeHTML(false) // keep "&" readable in the file
-	if err := encoder.Encode(text); err != nil {
-		return "", fmt.Errorf("encode title: %w", err)
+	if err := encoder.Encode(value); err != nil {
+		return "", fmt.Errorf("encode frontmatter value: %w", err)
 	}
 	return strings.TrimSpace(b.String()), nil
+}
+
+// unquoteList reads a JSON list, as encode writes, or what a person types by
+// hand: a YAML list such as [go, "system design"] or a plain comma-separated
+// list.
+func unquoteList(value string) ([]string, error) {
+	var list []string
+	if json.Unmarshal([]byte(value), &list) == nil {
+		return domain.NormalizeTags(list), nil
+	}
+	if strings.HasPrefix(value, "[") {
+		if !strings.HasSuffix(value, "]") {
+			return nil, errors.New("list is not closed")
+		}
+		value = value[1 : len(value)-1]
+	}
+	for item := range strings.SplitSeq(value, ",") {
+		item = strings.TrimSpace(item)
+		if len(item) >= 2 && (item[0] == '"' || item[0] == '\'') && item[len(item)-1] == item[0] {
+			item = item[1 : len(item)-1]
+		}
+		list = append(list, item)
+	}
+	return domain.NormalizeTags(list), nil
 }
 
 func unquote(value string) (string, error) {

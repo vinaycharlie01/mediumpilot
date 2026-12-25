@@ -6,14 +6,18 @@ import (
 	"time"
 )
 
-// Article is one entry of a Medium feed. Description is a plain-text excerpt,
-// because a feed does not promise the full article.
+// Article is one entry of a Medium feed. Description is a plain-text excerpt.
+// Content is the whole story as Markdown when the feed carries it, which
+// Medium does for most stories but not for member-only ones; then it is empty.
 type Article struct {
 	ID          string
 	Title       string
 	URL         string
 	Description string
+	Content     string
+	Tags        []string
 	PublishedAt time.Time // zero when the feed gives no usable date
+	UpdatedAt   time.Time // zero when the feed gives no usable date
 	Author      string
 }
 
@@ -33,13 +37,13 @@ func (a Article) Validate() error {
 }
 
 // Matches reports whether every word of query occurs, ignoring case, in the
-// title, description or author. A blank query matches nothing.
+// title, description, author or tags. A blank query matches nothing.
 func (a Article) Matches(query string) bool {
 	words := strings.Fields(strings.ToLower(query))
 	if len(words) == 0 {
 		return false
 	}
-	text := strings.ToLower(a.Title + "\n" + a.Description + "\n" + a.Author)
+	text := strings.ToLower(a.Title + "\n" + a.Description + "\n" + a.Author + "\n" + strings.Join(a.Tags, "\n"))
 	for _, word := range words {
 		if !strings.Contains(text, word) {
 			return false

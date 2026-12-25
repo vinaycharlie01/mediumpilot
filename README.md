@@ -9,16 +9,37 @@ It never calls a Medium API. It reads one public RSS feed and can open Medium's 
 | Tool | What it does |
 | --- | --- |
 | `medium_get_articles` | Lists recent articles from the configured feed |
-| `medium_get_article` | Returns one article with a longer excerpt |
-| `medium_search_articles` | Searches the articles in the feed |
-| `medium_create_draft` | Saves a new Markdown draft |
+| `medium_get_article` | Returns one article with its tags and, when the feed carries it, the whole story as Markdown |
+| `medium_search_articles` | Searches the articles in the feed, including their tags |
+| `medium_create_draft` | Saves a new Markdown draft, optionally with up to 5 tags |
+| `medium_import_article` | Saves a published article of the feed as a new draft, with its tags |
 | `medium_list_drafts` | Lists saved drafts |
 | `medium_read_draft` | Reads one draft |
+| `medium_update_draft` | Changes the title, body or tags of a draft |
+| `medium_delete_draft` | Deletes a draft by moving it to `~/.mediumpilot/drafts/.trash/` |
 | `medium_prepare_publish` | Returns the final Markdown and the remaining steps |
 | `medium_copy_draft` | Copies the prepared draft to the clipboard |
 | `medium_open_editor` | Opens `https://medium.com/new-story` in your browser |
 
-The clipboard and browser tools work on macOS only. On other systems they return a clear error, and the other seven tools still work.
+The clipboard and browser tools work on macOS only. On other systems they return a clear error, and the other ten tools still work.
+
+### Medium's format
+
+`medium_copy_draft` copies the draft as formatted text in the HTML that Medium itself uses in its RSS feeds, with the Markdown as a plain-text fallback. Pasted into the story body, it keeps:
+
+| Markdown | On Medium |
+| --- | --- |
+| `# Title` (first line) | Story title |
+| `##` / `###` and deeper | Large heading / small heading |
+| `**bold**`, `*italic*`, `` `code` ``, `[link](url)`, `<url>` | The same marks |
+| `- item`, `1. item` | Bulleted and numbered lists (flat: nested items move up a level) |
+| `> quote` | Quote |
+| ```` ``` ```` fenced code | Code block |
+| `![alt](url "caption")` alone on a line | Image with caption (the image must be at a public `https` URL) |
+| `---` | Section separator |
+| A table | One paragraph of "Header: value" lines per row (Medium has no tables) |
+
+Tags are not part of the text: enter them in Medium's publish dialog, where `medium_prepare_publish` lists them. To embed a video or gist, put its link alone on a line, then in the Medium editor click at the end of the link and press Enter.
 
 ## Build
 
@@ -50,7 +71,7 @@ go build -o bin/mediumpilot ./cmd/mediumpilot
    ```
 
 3. Quit Claude Desktop completely with Cmd+Q and open it again.
-4. Check that `mediumpilot` and its nine tools appear in the list of connected tools.
+4. Check that `mediumpilot` and its twelve tools appear in the list of connected tools.
 
 Then try these in a chat:
 
@@ -88,9 +109,9 @@ Set at most one of the four feeds. Without a feed, the article tools explain wha
 ## Limitations
 
 - RSS is read-only and returns only the most recent posts, about 10 per feed when tested. Search covers those posts, not all of Medium.
-- An article is a plain-text excerpt of at most 4,000 characters. Member-only stories may contain much less.
+- Medium's feed carries the whole story for most posts, which MediumPilot converts to Markdown. Member-only stories carry only an excerpt, and cannot be imported.
 - Medium's editor may show pasted Markdown literally, so check headings, links and code blocks after pasting.
-- Drafts are never changed or deleted by MediumPilot. Edit the files in `~/.mediumpilot/drafts/` with any editor.
+- MediumPilot changes a draft only through `medium_update_draft`, and deletes it only by moving it to `~/.mediumpilot/drafts/.trash/`. You can also edit the files in `~/.mediumpilot/drafts/` with any editor.
 
 ## Troubleshooting
 

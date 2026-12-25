@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -26,13 +27,45 @@ func TestNewDraft(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			draft, err := NewDraft(tt.id, tt.title, tt.content, testTime)
+			draft, err := NewDraft(tt.id, tt.title, tt.content, nil, testTime)
 			wantField(t, err, tt.field)
 			if err != nil {
 				return
 			}
 			if draft.Title != strings.TrimSpace(tt.title) || draft.Content != tt.content {
 				t.Errorf("draft = %+v", draft)
+			}
+		})
+	}
+}
+
+func TestDraftTags(t *testing.T) {
+	if got := NormalizeTags([]string{" Go ", "go", "", "System   Design", "GO"}); len(got) != 2 || got[0] != "Go" || got[1] != "System Design" {
+		t.Errorf("NormalizeTags = %q", got)
+	}
+	if got := NormalizeTags(nil); got != nil {
+		t.Errorf("NormalizeTags(nil) = %q, want nil", got)
+	}
+	tests := map[string]struct {
+		tags  []string
+		valid bool
+	}{
+		"none":     {nil, true},
+		"five":     {[]string{"a", "b", "c", "d", "e"}, true},
+		"six":      {[]string{"a", "b", "c", "d", "e", "f"}, false},
+		"25 runes": {[]string{strings.Repeat("é", MaxTagRunes)}, true},
+		"26 runes": {[]string{strings.Repeat("é", MaxTagRunes+1)}, false},
+		"comma":    {[]string{"a,b"}, false},
+		"quote":    {[]string{`a"b`}, false},
+		"control":  {[]string{"a\tb\x00"}, false},
+		// Seven tags, but five once repeats are dropped.
+		"repeats": {[]string{"go", "Go", "GO", "a", "b", "c", "d"}, true},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			_, err := NewDraft("d", "T", "Body", tt.tags, testTime)
+			if (err == nil) != tt.valid {
+				t.Errorf("tags %q: err = %v, want valid = %v", tt.tags, err, tt.valid)
 			}
 		})
 	}
@@ -61,5 +94,47 @@ func TestNewDraftID(t *testing.T) {
 		if err := ValidateDraftID(got); err != nil {
 			t.Errorf("generated ID %q is invalid: %v", got, err)
 		}
+	}
+}
+
+func TestRevise(t *testing.T) {
+	created := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	draft, err := NewDraft("20260102-title-abc123", "Title", "Body", []string{"go"}, created)
+	if err != nil {
+		t.Fatal(err)
+	}
+	title, content, noTags := "  New title ", "New body", []string{}
+	later := created.Add(time.Hour)
+
+	revised, err := draft.Revise(DraftChange{Title: &title}, later)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if revised.Title != "New title" || revised.Content != "Body" || len(revised.Tags) != 1 ||
+		revised.ID != draft.ID || !revised.CreatedAt.Equal(created) || !revised.UpdatedAt.Equal(later) {
+		t.Errorf("title change = %+v", revised)
+	}
+
+	revised, err = draft.Revise(DraftChange{Content: &content, Tags: &noTags}, later)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if revised.Title != "Title" || revised.Content != "New body" || revised.Tags != nil {
+		t.Errorf("content and tags change = %+v", revised)
+	}
+
+	revised, err = draft.Revise(DraftChange{Title: &title}, created.Add(-time.Hour))
+	if err != nil || !revised.UpdatedAt.Equal(created) {
+		t.Errorf("clock went back: %+v, %v", revised, err)
+	}
+
+	empty, tooMany := "", []string{"a", "b", "c", "d", "e", "f"}
+	for name, change := range map[string]DraftChange{"nothing": {}, "empty title": {Title: &empty}, "six tags": {Tags: &tooMany}} {
+		if _, err := draft.Revise(change, later); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: error = %v, want ErrInvalid", name, err)
+		}
+	}
+	if draft.Title != "Title" || len(draft.Tags) != 1 {
+		t.Errorf("Revise changed the original: %+v", draft)
 	}
 }

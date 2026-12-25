@@ -16,6 +16,7 @@ var messages = []struct {
 	{context.DeadlineExceeded, "the operation timed out; try again"},
 	{context.Canceled, "the operation was cancelled"},
 	{domain.ErrArticleNotFound, "article not found; the feed holds recent posts only, so list the articles to see valid ids"},
+	{domain.ErrArticleNoContent, "the feed carries only an excerpt of this article, as for member-only stories, so it cannot be imported; copy the text from Medium instead"},
 	{domain.ErrDraftNotFound, "draft not found; list the drafts to see valid ids"},
 	{domain.ErrDraftExists, "a draft with this id already exists and was not changed; try again"},
 	{domain.ErrDraftCorrupt, "the draft file is damaged or too large to read"},

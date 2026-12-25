@@ -18,6 +18,13 @@ const (
 	maxSlugBytes    = 50
 )
 
+// Medium's limits on tags: a story has at most five, and Medium's API ignored
+// tags longer than 25 characters.
+const (
+	MaxTags     = 5
+	MaxTagRunes = 25
+)
+
 // An ID doubles as a filename in the filesystem adapter, so it allows no dots,
 // separators or upper case (some filesystems ignore case).
 var draftIDPattern = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
@@ -27,17 +34,20 @@ type Draft struct {
 	ID        string
 	Title     string
 	Content   string
+	Tags      []string // entered in Medium's publish dialog, not in the text
 	CreatedAt time.Time
 	UpdatedAt time.Time
 }
 
-// NewDraft builds a valid draft created at the given time.
-func NewDraft(id, title, content string, at time.Time) (Draft, error) {
+// NewDraft builds a valid draft created at the given time. Tags are tidied
+// with NormalizeTags.
+func NewDraft(id, title, content string, tags []string, at time.Time) (Draft, error) {
 	at = at.UTC()
 	draft := Draft{
 		ID:        id,
 		Title:     strings.TrimSpace(title),
 		Content:   content,
+		Tags:      NormalizeTags(tags),
 		CreatedAt: at,
 		UpdatedAt: at,
 	}
@@ -48,6 +58,40 @@ func NewDraft(id, title, content string, at time.Time) (Draft, error) {
 }
 
 // Validate checks every invariant of a draft.
+// DraftChange lists the fields to replace in a draft; a nil field is kept.
+// A non-nil empty Tags clears the tags.
+type DraftChange struct {
+	Title   *string
+	Content *string
+	Tags    *[]string
+}
+
+// Revise returns the draft with change applied. The ID and creation time stay;
+// the update time becomes at, or the creation time if the clock went back.
+func (d Draft) Revise(change DraftChange, at time.Time) (Draft, error) {
+	if change.Title == nil && change.Content == nil && change.Tags == nil {
+		return Draft{}, invalid("draft change", "must set the title, the content or the tags")
+	}
+	revised := d
+	if change.Title != nil {
+		revised.Title = strings.TrimSpace(*change.Title)
+	}
+	if change.Content != nil {
+		revised.Content = *change.Content
+	}
+	if change.Tags != nil {
+		revised.Tags = NormalizeTags(*change.Tags)
+	}
+	revised.UpdatedAt = at.UTC()
+	if revised.UpdatedAt.Before(d.CreatedAt) {
+		revised.UpdatedAt = d.CreatedAt
+	}
+	if err := revised.Validate(); err != nil {
+		return Draft{}, err
+	}
+	return revised, nil
+}
+
 func (d Draft) Validate() error {
 	if err := ValidateDraftID(d.ID); err != nil {
 		return err
@@ -56,6 +100,9 @@ func (d Draft) Validate() error {
 		return err
 	}
 	if err := validateContent(d.Content); err != nil {
+		return err
+	}
+	if err := validateTags(d.Tags); err != nil {
 		return err
 	}
 	if d.CreatedAt.IsZero() {
@@ -116,6 +163,39 @@ func validateTitle(title string) error {
 	}
 	if strings.ContainsFunc(title, unicode.IsControl) {
 		return invalid("draft title", "must be a single line without control characters")
+	}
+	return nil
+}
+
+// NormalizeTags trims each tag, collapses inner spaces, and drops empty tags
+// and repeats, which Medium ignores, keeping the first spelling. It returns nil
+// for no tags.
+func NormalizeTags(tags []string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, tag := range tags {
+		tag = strings.Join(strings.Fields(tag), " ")
+		key := strings.ToLower(tag)
+		if tag == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, tag)
+	}
+	return out
+}
+
+func validateTags(tags []string) error {
+	if len(tags) > MaxTags {
+		return invalid("draft tags", fmt.Sprintf("must be at most %d, as on Medium", MaxTags))
+	}
+	for _, tag := range tags {
+		if !utf8.ValidString(tag) || strings.ContainsFunc(tag, unicode.IsControl) || strings.ContainsAny(tag, ",\"") {
+			return invalid("draft tags", "must be plain text without commas, quotes or control characters")
+		}
+		if utf8.RuneCountInString(tag) > MaxTagRunes {
+			return invalid("draft tags", fmt.Sprintf("must each be at most %d characters", MaxTagRunes))
+		}
 	}
 	return nil
 }

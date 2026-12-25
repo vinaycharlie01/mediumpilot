@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -49,14 +50,18 @@ func TestListParsesFeed(t *testing.T) {
 		Title:       "Hexagonal Go & Ports",
 		URL:         "https://medium.com/@example/hexagonal-go-0123456789ab",
 		Description: "Intro Adapters plug in. Done",
+		Content:     "## Intro\n\nAdapters **plug** in.\n\nDone\n",
+		Tags:        []string{"golang", "hexagonal-architecture"},
 		PublishedAt: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
+		UpdatedAt:   time.Date(2026, 1, 3, 4, 5, 6, 789000000, time.UTC),
 		Author:      "Example Author",
 	}
-	if articles[0] != want {
+	if !reflect.DeepEqual(articles[0], want) {
 		t.Errorf("article = %+v\nwant      %+v", articles[0], want)
 	}
-	if got := articles[1].Description; got != "A short excerpt about testing." {
-		t.Errorf("excerpt = %q", got)
+	// A member-only story: an excerpt and no full text.
+	if got := articles[1]; got.Description != "A short excerpt about testing." || got.Content != "" || got.Tags != nil {
+		t.Errorf("excerpt article = %+v", got)
 	}
 	if got := articles[2]; len(got.ID) != 16 || !got.PublishedAt.IsZero() {
 		t.Errorf("fallback article = %+v", got)
@@ -172,5 +177,44 @@ func TestPlainText(t *testing.T) {
 		if got := plainText(input, 20); got != want {
 			t.Errorf("plainText(%q) = %q, want %q", input, got, want)
 		}
+	}
+}
+
+func TestRefuseNonPublic(t *testing.T) {
+	cases := map[string]bool{ // address: allowed
+		"162.159.153.4:443":       true,
+		"[2606:4700::6810:1]:443": true,
+		"127.0.0.1:443":           false,
+		"[::1]:443":               false,
+		"10.1.2.3:443":            false,
+		"172.16.0.1:443":          false,
+		"192.168.1.1:443":         false,
+		"169.254.169.254:80":      false,
+		"100.64.0.1:443":          false,
+		"0.0.0.0:443":             false,
+		"[::ffff:127.0.0.1]:443":  false,
+		"[fe80::1]:443":           false,
+		"[fc00::1]:443":           false,
+		"224.0.0.1:443":           false,
+		"not-an-address":          false,
+	}
+	for address, allowed := range cases {
+		err := refuseNonPublic("tcp", address, nil)
+		if (err == nil) != allowed {
+			t.Errorf("refuseNonPublic(%q) = %v, want allowed=%v", address, err, allowed)
+		}
+	}
+}
+
+func TestFetchRefusesLoopback(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("the server must not be reached")
+	}))
+	t.Cleanup(server.Close)
+
+	repository := NewRSSRepository(server.URL+"/feed", 5*time.Second, slog.New(slog.DiscardHandler))
+	_, err := repository.List(t.Context(), 10)
+	if !errors.Is(err, domain.ErrFeedUnavailable) || !errors.Is(err, errNonPublicAddress) {
+		t.Fatalf("List() error = %v, want ErrFeedUnavailable wrapping errNonPublicAddress", err)
 	}
 }

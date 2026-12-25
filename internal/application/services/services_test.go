@@ -3,6 +3,8 @@ package services
 import (
 	"context"
 	"errors"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -54,6 +56,22 @@ func (f fakeDrafts) Get(_ context.Context, id string) (*domain.Draft, error) {
 		return nil, domain.ErrDraftNotFound
 	}
 	return &draft, nil
+}
+
+func (f fakeDrafts) Update(_ context.Context, draft domain.Draft) error {
+	if _, ok := f[draft.ID]; !ok {
+		return domain.ErrDraftNotFound
+	}
+	f[draft.ID] = draft
+	return nil
+}
+
+func (f fakeDrafts) Delete(_ context.Context, id string) error {
+	if _, ok := f[id]; !ok {
+		return domain.ErrDraftNotFound
+	}
+	delete(f, id)
+	return nil
 }
 
 func (f fakeDrafts) List(context.Context) ([]domain.Draft, error) {
@@ -146,27 +164,97 @@ func TestArticleServiceTrimsInput(t *testing.T) {
 
 func TestDraftService(t *testing.T) {
 	service := NewDraftService(fakeDrafts{}, func() time.Time { return testTime }, func() string { return "x1" })
-	created, err := service.CreateDraft(t.Context(), "My Post", "Body")
+	created, err := service.CreateDraft(t.Context(), "My Post", "Body", []string{" golang ", "Golang", ""})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if created.ID != "20260102-my-post-x1" || !created.CreatedAt.Equal(testTime) {
+	if created.ID != "20260102-my-post-x1" || !created.CreatedAt.Equal(testTime) || !reflect.DeepEqual(created.Tags, []string{"golang"}) {
 		t.Errorf("created = %+v", created)
 	}
-	if got, err := service.GetDraft(t.Context(), created.ID); err != nil || got != created {
+	if got, err := service.GetDraft(t.Context(), created.ID); err != nil || !reflect.DeepEqual(got, created) {
 		t.Errorf("GetDraft = %+v, %v", got, err)
 	}
 	if drafts, err := service.ListDrafts(t.Context()); err != nil || len(drafts) != 1 {
 		t.Errorf("ListDrafts = %+v, %v", drafts, err)
 	}
-	_, err = service.CreateDraft(t.Context(), "My Post", "Other")
+	_, err = service.CreateDraft(t.Context(), "My Post", "Other", nil)
 	wantError(t, err, domain.ErrDraftExists)
-	_, err = service.CreateDraft(t.Context(), "", "Body")
+	_, err = service.CreateDraft(t.Context(), "", "Body", nil)
+	wantError(t, err, domain.ErrInvalid)
+	_, err = service.CreateDraft(t.Context(), "Six tags", "Body", []string{"a", "b", "c", "d", "e", "f"})
+	wantError(t, err, domain.ErrInvalid)
+	_, err = service.CreateDraft(t.Context(), "Long tag", "Body", []string{strings.Repeat("x", domain.MaxTagRunes+1)})
 	wantError(t, err, domain.ErrInvalid)
 	_, err = service.GetDraft(t.Context(), "../secret")
 	wantError(t, err, domain.ErrInvalid)
 	_, err = service.GetDraft(t.Context(), "missing")
 	wantError(t, err, domain.ErrDraftNotFound)
+}
+
+func TestImportService(t *testing.T) {
+	articles := NewArticleService(&fakeArticles{articles: []domain.Article{
+		{ID: "full", Title: "Full story", Content: "## Part\n\nText\n", Tags: []string{"go", "redis", "Go", "a", "b", "c", "d"}},
+		{ID: "excerpt", Title: "Member story", Description: "Only a teaser"},
+	}})
+	drafts := fakeDrafts{}
+	service := NewImportService(articles, NewDraftService(drafts, func() time.Time { return testTime }, func() string { return "x1" }))
+
+	draft, err := service.ImportArticle(t.Context(), "full")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if draft.Title != "Full story" || draft.Content != "## Part\n\nText\n" || !reflect.DeepEqual(draft.Tags, []string{"go", "redis", "a", "b", "c"}) {
+		t.Errorf("draft = %+v", draft)
+	}
+	if _, ok := drafts[draft.ID]; !ok {
+		t.Errorf("draft %s was not saved", draft.ID)
+	}
+	_, err = service.ImportArticle(t.Context(), "excerpt")
+	wantError(t, err, domain.ErrArticleNoContent)
+	_, err = service.ImportArticle(t.Context(), "missing")
+	wantError(t, err, domain.ErrArticleNotFound)
+}
+
+func TestUpdateAndDeleteDraft(t *testing.T) {
+	now := testTime
+	drafts := fakeDrafts{}
+	service := NewDraftService(drafts, func() time.Time { return now }, func() string { return "x1" })
+	created, err := service.CreateDraft(t.Context(), "My Post", "Body", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = testTime.Add(time.Hour)
+	content := "New body"
+	updated, err := service.UpdateDraft(t.Context(), created.ID, domain.DraftChange{Content: &content})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.Title != "My Post" || drafts[created.ID].Content != "New body" || !updated.UpdatedAt.Equal(now) || !updated.CreatedAt.Equal(testTime) {
+		t.Errorf("updated = %+v, stored = %+v", updated, drafts[created.ID])
+	}
+	if _, err := service.UpdateDraft(t.Context(), created.ID, domain.DraftChange{}); !errors.Is(err, domain.ErrInvalid) {
+		t.Errorf("empty change error = %v, want ErrInvalid", err)
+	}
+	if _, err := service.UpdateDraft(t.Context(), "../x", domain.DraftChange{Content: &content}); !errors.Is(err, domain.ErrInvalid) {
+		t.Errorf("bad id error = %v, want ErrInvalid", err)
+	}
+	if err := service.DeleteDraft(t.Context(), created.ID); err != nil || len(drafts) != 0 {
+		t.Errorf("DeleteDraft() = %v, drafts = %v", err, drafts)
+	}
+	if err := service.DeleteDraft(t.Context(), created.ID); !errors.Is(err, domain.ErrDraftNotFound) {
+		t.Errorf("second DeleteDraft() = %v, want ErrDraftNotFound", err)
+	}
+}
+
+func TestPrepareDraftListsTags(t *testing.T) {
+	drafts := fakeDrafts{"a": {ID: "a", Title: "T", Content: "x", Tags: []string{"golang", "redis"}}}
+	got, err := NewPublishingService(drafts, &fakeBrowser{}, &fakeClipboard{}).PrepareDraft(t.Context(), "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got.Tags, []string{"golang", "redis"}) || !slices.Contains(got.NextSteps, "In Medium's publish dialog, add the tags: golang, redis.") {
+		t.Errorf("prepared = %+v", got)
+	}
 }
 
 func TestPrepareDraftAddsTitleOnce(t *testing.T) {

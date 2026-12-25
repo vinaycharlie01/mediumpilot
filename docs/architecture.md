@@ -84,10 +84,11 @@ All paths except the composition root are under `internal/`.
 | `application/ports` | Interfaces the core needs | `domain` |
 | `application/services` | Use cases | `domain`, `ports` |
 | `adapters/inbound/mcp` | Schemas, thin handlers, error translation | `services`, `domain`, MCP SDK |
-| `adapters/outbound/medium` | Fetch and parse RSS | `domain`, gofeed, `x/net/html` |
+| `adapters/outbound/medium` | Fetch and parse RSS | `domain`, `mediumhtml`, gofeed, `x/net/html` |
+| `adapters/outbound/mediumhtml` | Convert Markdown to Medium's HTML and back; no I/O | goldmark, `x/net/html` |
 | `adapters/outbound/filesystem` | Markdown files, frontmatter, atomic writes | `domain`, standard library |
 | `adapters/outbound/browser` | Open allowed URLs | `domain`, standard library |
-| `adapters/outbound/clipboard` | Copy text | `domain`, standard library |
+| `adapters/outbound/clipboard` | Copy drafts as rich text | `domain`, `mediumhtml`, standard library |
 | `config` | Load and validate settings | Standard library |
 | `cmd/mediumpilot` | Wiring, logging, shutdown | Everything |
 
@@ -100,7 +101,7 @@ Tests sit beside the code they cover. RSS fixtures live in `adapters/outbound/me
 | `ArticleRepository` | The network and the feed format | Another feed, or a cache in front of the RSS one |
 | `DraftRepository` | The disk and the file format | SQLite or a Git repository |
 | `Browser` | Platform-specific launchers | Linux or Windows support |
-| `Clipboard` | Platform-specific programs | Rich-text copying |
+| `Clipboard` | Platform-specific programs | Other platforms |
 
 Each one is also what lets the services be tested without a network, disk or desktop. The clock and the ID suffix are plain functions, because an interface would add nothing.
 
@@ -111,7 +112,7 @@ Each one is also what lets the services be tested without a network, disk or des
 | Path traversal and unsafe filenames | Draft IDs allow only `a-z`, `0-9` and hyphens, and all file access goes through `os.Root`, which also refuses symbolic links that lead outside. |
 | Overwriting drafts | A finished temporary file is hard-linked into place, which fails if the name exists. Filesystems without hard links use an exclusive create instead. |
 | Reading by other users | New directories have mode `0700` and files `0600`. |
-| Arbitrary URLs | No tool accepts a URL. The browser adapter allows only `https://medium.com`. The feed comes from configuration, must be https, and may redirect only to https. |
+| Arbitrary URLs | No tool accepts a URL. The browser adapter allows only `https://medium.com`. The feed comes from configuration, must be https, and may redirect only to https. Every connection, redirects included, must reach a public IP address, checked after DNS resolution, so neither a redirect nor a DNS answer can turn the fetch towards this machine or its local network (SSRF). |
 | Command injection | Programs are absolute paths fixed in the code, run without a shell. Draft text travels on standard input. |
 | Oversized or malformed feeds | Responses are limited to 10 MiB and to the configured time. An unusable item is skipped. |
 | Untrusted article content | Markup and scripts are removed, and the server tells the client to treat article text as data. Prompt injection through plain text remains possible, so keep an eye on what Claude does after reading articles. |

@@ -12,6 +12,7 @@ type preparedOutput struct {
 	DraftID   string   `json:"draft_id"`
 	Title     string   `json:"title"`
 	Markdown  string   `json:"markdown" jsonschema:"text to paste into Medium, with the title on top"`
+	Tags      []string `json:"tags,omitempty" jsonschema:"tags to enter in Medium's publish dialog"`
 	WordCount int      `json:"word_count"`
 	Published bool     `json:"published" jsonschema:"always false: only the user can publish, on Medium's website"`
 	NextSteps []string `json:"next_steps"`
@@ -55,6 +56,7 @@ func (s *Server) preparePublish(ctx context.Context, in draftIDInput) (preparedO
 		DraftID:   prepared.DraftID,
 		Title:     prepared.Title,
 		Markdown:  prepared.Markdown,
+		Tags:      prepared.Tags,
 		WordCount: prepared.WordCount,
 		NextSteps: prepared.NextSteps,
 	}, err

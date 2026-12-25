@@ -8,6 +8,7 @@ import "errors"
 var (
 	ErrInvalid             = errors.New("invalid input")
 	ErrArticleNotFound     = errors.New("article not found")
+	ErrArticleNoContent    = errors.New("the feed has only an excerpt of the article")
 	ErrDraftNotFound       = errors.New("draft not found")
 	ErrDraftExists         = errors.New("draft already exists")
 	ErrDraftCorrupt        = errors.New("draft file is not readable as a draft")

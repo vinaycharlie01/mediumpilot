@@ -1,5 +1,6 @@
 // Package medium reads articles from a Medium RSS feed. RSS is read-only and
-// returns recent posts only, often as excerpts. No Medium API is involved.
+// returns recent posts only: the whole story for most, an excerpt for
+// member-only ones. No Medium API is involved.
 package medium
 
 import (
@@ -9,15 +10,19 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"path"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/mmcdole/gofeed"
 
+	"github.com/vinaycharlie01/mediumpilot/internal/adapters/outbound/mediumhtml"
 	"github.com/vinaycharlie01/mediumpilot/internal/domain"
 )
 
@@ -45,7 +50,7 @@ type RSSRepository struct {
 func NewRSSRepository(feedURL string, timeout time.Duration, logger *slog.Logger) *RSSRepository {
 	return &RSSRepository{
 		feedURL: feedURL,
-		client:  &http.Client{Timeout: timeout, CheckRedirect: checkRedirect},
+		client:  &http.Client{Timeout: timeout, CheckRedirect: checkRedirect, Transport: publicTransport()},
 		logger:  logger,
 	}
 }
@@ -59,6 +64,37 @@ func checkRedirect(req *http.Request, via []*http.Request) error {
 	}
 	return nil
 }
+
+// publicTransport dials public addresses only. The check runs on the resolved
+// address of every connection, redirects included, so neither a redirect nor a
+// DNS answer can point the feed fetch at this machine or its local network
+// (OWASP SSRF). Proxy settings from the environment still apply.
+func publicTransport() *http.Transport {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	dialer := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second, Control: refuseNonPublic}
+	transport.DialContext = dialer.DialContext
+	return transport
+}
+
+var errNonPublicAddress = errors.New("refusing to connect to a non-public address")
+
+func refuseNonPublic(_, address string, _ syscall.RawConn) error {
+	addrPort, err := netip.ParseAddrPort(address)
+	if err != nil {
+		return fmt.Errorf("%w: %s", errNonPublicAddress, address)
+	}
+	addr := addrPort.Addr().Unmap()
+	if !addr.IsGlobalUnicast() || addr.IsPrivate() || addr.IsLoopback() ||
+		addr.IsLinkLocalUnicast() || isSharedAddress(addr) {
+		return fmt.Errorf("%w: %s", errNonPublicAddress, addr)
+	}
+	return nil
+}
+
+// sharedAddressSpace is carrier-grade NAT space (RFC 6598), which netip does not class as private.
+var sharedAddressSpace = netip.MustParsePrefix("100.64.0.0/10")
+
+func isSharedAddress(addr netip.Addr) bool { return sharedAddressSpace.Contains(addr) }
 
 // List returns at most limit articles in feed order.
 func (r *RSSRepository) List(ctx context.Context, limit int) ([]domain.Article, error) {
@@ -133,6 +169,9 @@ func (r *RSSRepository) articles(ctx context.Context, feed *gofeed.Feed) []domai
 	return articles
 }
 
+// toArticle maps every field Medium's feed gives for a story: guid, title,
+// link, dc:creator, pubDate, atom:updated, category (the tags) and
+// content:encoded (the whole story) or description (an excerpt).
 func toArticle(item *gofeed.Item) domain.Article {
 	body := item.Content
 	if body == "" {
@@ -143,14 +182,43 @@ func toArticle(item *gofeed.Item) domain.Article {
 		Title:       plainText(item.Title, maxFieldRunes),
 		URL:         withoutTracking(item.Link),
 		Description: plainText(body, maxDescriptionRunes),
+		Content:     storyMarkdown(item.Content),
+		Tags:        tags(item.Categories),
 	}
 	if item.PublishedParsed != nil {
 		article.PublishedAt = item.PublishedParsed.UTC()
+	}
+	if item.UpdatedParsed != nil {
+		article.UpdatedAt = item.UpdatedParsed.UTC()
 	}
 	if len(item.Authors) > 0 && item.Authors[0] != nil {
 		article.Author = plainText(item.Authors[0].Name, maxFieldRunes)
 	}
 	return article
+}
+
+// storyMarkdown converts content:encoded to Markdown. Content that cannot be
+// converted, or that would not fit in a draft, is left out: the excerpt in
+// Description remains.
+func storyMarkdown(content string) string {
+	if strings.TrimSpace(content) == "" {
+		return ""
+	}
+	markdown, err := mediumhtml.ToMarkdown(content)
+	if err != nil || len(markdown) > domain.MaxContentBytes {
+		return ""
+	}
+	return markdown
+}
+
+// tags turns the item's categories, which are Medium's tag slugs, into plain
+// text without repeats.
+func tags(categories []string) []string {
+	cleaned := make([]string, 0, len(categories))
+	for _, category := range categories {
+		cleaned = append(cleaned, plainText(category, domain.MaxTagRunes))
+	}
+	return domain.NormalizeTags(cleaned)
 }
 
 // articleID prefers Medium's own post ID and falls back to a stable hash.

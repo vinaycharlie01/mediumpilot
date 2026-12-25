@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -72,14 +73,37 @@ func (f *fakeDrafts) Get(_ context.Context, id string) (*domain.Draft, error) {
 
 func (f *fakeDrafts) List(context.Context) ([]domain.Draft, error) { return f.drafts, nil }
 
+func (f *fakeDrafts) Update(_ context.Context, draft domain.Draft) error {
+	for i := range f.drafts {
+		if f.drafts[i].ID == draft.ID {
+			f.drafts[i] = draft
+			return nil
+		}
+	}
+	return domain.ErrDraftNotFound
+}
+
+func (f *fakeDrafts) Delete(_ context.Context, id string) error {
+	for i := range f.drafts {
+		if f.drafts[i].ID == id {
+			f.drafts = slices.Delete(f.drafts, i, i+1)
+			return nil
+		}
+	}
+	return domain.ErrDraftNotFound
+}
+
 // connect starts the server on an in-memory transport and returns a client.
 func connect(t *testing.T, world *fakeWorld) *sdk.ClientSession {
 	t.Helper()
 	drafts := &fakeDrafts{}
 	now := func() time.Time { return time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC) }
+	articles := services.NewArticleService(world)
+	draftService := services.NewDraftService(drafts, now, func() string { return "x1" })
 	server := NewServer("test",
-		services.NewArticleService(world),
-		services.NewDraftService(drafts, now, func() string { return "x1" }),
+		articles,
+		draftService,
+		services.NewImportService(articles, draftService),
 		services.NewPublishingService(drafts, world, world),
 		slog.New(slog.DiscardHandler),
 	)
@@ -147,9 +171,9 @@ func TestToolsAreRegistered(t *testing.T) {
 	}
 	slices.Sort(names)
 	want := []string{
-		"medium_copy_draft", "medium_create_draft", "medium_get_article", "medium_get_articles",
-		"medium_list_drafts", "medium_open_editor", "medium_prepare_publish", "medium_read_draft",
-		"medium_search_articles",
+		"medium_copy_draft", "medium_create_draft", "medium_delete_draft", "medium_get_article", "medium_get_articles",
+		"medium_import_article", "medium_list_drafts", "medium_open_editor", "medium_prepare_publish", "medium_read_draft",
+		"medium_search_articles", "medium_update_draft",
 	}
 	if !slices.Equal(names, want) {
 		t.Errorf("tools = %v\nwant    %v", names, want)
@@ -178,7 +202,7 @@ func TestDraftToPublishingFlow(t *testing.T) {
 
 	created := structured[draftSummary](t, session, "medium_create_draft", map[string]any{"title": "My Post", "content": "Body"})
 	id := map[string]any{"id": created.ID}
-	if list := structured[draftsOutput](t, session, "medium_list_drafts", nil); list.Count != 1 || list.Drafts[0] != created {
+	if list := structured[draftsOutput](t, session, "medium_list_drafts", nil); list.Count != 1 || !reflect.DeepEqual(list.Drafts[0], created) {
 		t.Errorf("list = %+v", list)
 	}
 	if draft := structured[draftOutput](t, session, "medium_read_draft", id); draft.ID != created.ID || draft.Content != "Body" {
@@ -193,6 +217,68 @@ func TestDraftToPublishingFlow(t *testing.T) {
 	}
 	if opened := structured[openedOutput](t, session, "medium_open_editor", nil); opened.URL != world.opened {
 		t.Errorf("opened = %+v, browser = %q", opened, world.opened)
+	}
+}
+
+func TestUpdateAndDeleteDraft(t *testing.T) {
+	session := connect(t, &fakeWorld{})
+	created := structured[draftSummary](t, session, "medium_create_draft",
+		map[string]any{"title": "Old", "content": "Body", "tags": []string{"go", "rss"}})
+
+	updated := structured[draftSummary](t, session, "medium_update_draft", map[string]any{"id": created.ID, "title": "New"})
+	if updated.ID != created.ID || updated.Title != "New" || !slices.Equal(updated.Tags, []string{"go", "rss"}) {
+		t.Errorf("title update = %+v", updated)
+	}
+	structured[draftSummary](t, session, "medium_update_draft", map[string]any{"id": created.ID, "content": "New body", "tags": []string{}})
+	draft := structured[draftOutput](t, session, "medium_read_draft", map[string]any{"id": created.ID})
+	if draft.Title != "New" || draft.Content != "New body" || draft.Tags != nil {
+		t.Errorf("draft after updates = %+v", draft)
+	}
+
+	deleted := structured[deletedOutput](t, session, "medium_delete_draft", map[string]any{"id": created.ID})
+	if !deleted.Deleted || deleted.ID != created.ID {
+		t.Errorf("deleted = %+v", deleted)
+	}
+	if list := structured[draftsOutput](t, session, "medium_list_drafts", nil); list.Count != 0 {
+		t.Errorf("list after delete = %+v", list)
+	}
+	for tool, args := range map[string]map[string]any{
+		"medium_delete_draft": {"id": created.ID},
+		"medium_update_draft": {"id": created.ID, "title": "x"},
+	} {
+		result := call(t, session, tool, args)
+		if !result.IsError || !strings.Contains(text(result), "draft not found") {
+			t.Errorf("%s on a deleted draft: IsError = %v, text = %q", tool, result.IsError, text(result))
+		}
+	}
+}
+
+func TestImportArticleFlow(t *testing.T) {
+	world := &fakeWorld{articles: []domain.Article{
+		{ID: "full", Title: "Cache in Go", URL: "https://medium.com/p/full", Content: "## Part\n\nText\n", Tags: []string{"golang", "redis"}},
+		{ID: "member", Title: "Member story", URL: "https://medium.com/p/member", Description: "Teaser"},
+	}}
+	session := connect(t, world)
+
+	article := structured[articleDetailOutput](t, session, "medium_get_article", map[string]any{"id": "full"})
+	if article.Content != "## Part\n\nText\n" || !article.HasFullText || !slices.Equal(article.Tags, []string{"golang", "redis"}) {
+		t.Errorf("article = %+v", article)
+	}
+	imported := structured[draftSummary](t, session, "medium_import_article", map[string]any{"id": "full"})
+	if imported.Title != "Cache in Go" || !slices.Equal(imported.Tags, []string{"golang", "redis"}) {
+		t.Errorf("imported = %+v", imported)
+	}
+	draft := structured[draftOutput](t, session, "medium_read_draft", map[string]any{"id": imported.ID})
+	if draft.Content != "## Part\n\nText\n" {
+		t.Errorf("draft content = %q", draft.Content)
+	}
+	prepared := structured[preparedOutput](t, session, "medium_prepare_publish", map[string]any{"id": imported.ID})
+	if !slices.Equal(prepared.Tags, []string{"golang", "redis"}) {
+		t.Errorf("prepared tags = %q", prepared.Tags)
+	}
+	result := call(t, session, "medium_import_article", map[string]any{"id": "member"})
+	if !result.IsError || !strings.Contains(text(result), "only an excerpt") {
+		t.Errorf("member import: IsError = %v, text = %q", result.IsError, text(result))
 	}
 }
 

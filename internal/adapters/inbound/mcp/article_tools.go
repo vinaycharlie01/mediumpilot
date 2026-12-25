@@ -26,12 +26,20 @@ type searchArticlesInput struct {
 }
 
 type articleOutput struct {
-	ID          string `json:"id"`
-	Title       string `json:"title"`
-	URL         string `json:"url"`
-	Author      string `json:"author,omitempty"`
-	PublishedAt string `json:"published_at,omitempty" jsonschema:"RFC 3339 time"`
-	Excerpt     string `json:"excerpt,omitempty" jsonschema:"plain text from the feed; may be incomplete"`
+	ID          string   `json:"id"`
+	Title       string   `json:"title"`
+	URL         string   `json:"url"`
+	Author      string   `json:"author,omitempty"`
+	Tags        []string `json:"tags,omitempty" jsonschema:"the story's Medium tags"`
+	PublishedAt string   `json:"published_at,omitempty" jsonschema:"RFC 3339 time"`
+	UpdatedAt   string   `json:"updated_at,omitempty" jsonschema:"RFC 3339 time of the last edit"`
+	HasFullText bool     `json:"has_full_text" jsonschema:"whether the feed carries the whole story, which medium_import_article needs"`
+	Excerpt     string   `json:"excerpt,omitempty" jsonschema:"plain text from the feed; may be incomplete"`
+}
+
+type articleDetailOutput struct {
+	articleOutput
+	Content string `json:"content,omitempty" jsonschema:"the whole story in Markdown, when the feed carries it"`
 }
 
 type articlesOutput struct {
@@ -47,7 +55,7 @@ func (s *Server) addArticleTools() {
 	}, s.listArticles)
 	addTool(s, &sdk.Tool{
 		Name:        "medium_get_article",
-		Description: "Retrieve one article of the configured feed by id, with a longer excerpt. The full text may be on Medium only.",
+		Description: "Retrieve one article of the configured feed by id, with its tags and, when the feed carries it, the whole story in Markdown. Member-only stories have an excerpt only.",
 		Annotations: readOnly(true),
 	}, s.getArticle)
 	addTool(s, &sdk.Tool{
@@ -62,9 +70,9 @@ func (s *Server) listArticles(ctx context.Context, in listArticlesInput) (articl
 	return toArticlesOutput(articles), err
 }
 
-func (s *Server) getArticle(ctx context.Context, in getArticleInput) (articleOutput, error) {
+func (s *Server) getArticle(ctx context.Context, in getArticleInput) (articleDetailOutput, error) {
 	article, err := s.articles.GetArticle(ctx, in.ID)
-	return toArticleOutput(article), err
+	return articleDetailOutput{articleOutput: toArticleOutput(article), Content: article.Content}, err
 }
 
 func (s *Server) searchArticles(ctx context.Context, in searchArticlesInput) (articlesOutput, error) {
@@ -90,7 +98,10 @@ func toArticleOutput(article domain.Article) articleOutput {
 		Title:       article.Title,
 		URL:         article.URL,
 		Author:      article.Author,
+		Tags:        article.Tags,
 		PublishedAt: formatTime(article.PublishedAt),
+		UpdatedAt:   formatTime(article.UpdatedAt),
+		HasFullText: article.Content != "",
 		Excerpt:     article.Description,
 	}
 }
