@@ -1,7 +1,5 @@
 # MediumPilot architecture
 
-Status: Phase 1 design. No Go code exists yet; this document describes what the later phases will build.
-
 MediumPilot is a local-first MCP server that lets Claude Desktop read a Medium RSS feed, manage local Markdown drafts, and hand a draft over for manual publishing.
 
 It never calls a Medium API. It touches Medium in two ways only: reading a public RSS feed, and opening `https://medium.com/new-story` in the user's browser. The user reviews and publishes by hand, and MediumPilot never reports an article as published.
@@ -14,7 +12,7 @@ The core defines interfaces (ports) for what it needs. Adapters plug into them.
 | --- | --- |
 | Core | `domain` and `application` |
 | Port | `ArticleRepository`, `DraftRepository`, `Browser`, `Clipboard` |
-| Outbound adapter | RSS, filesystem, browser, clipboard |
+| Outbound adapter | Medium RSS, filesystem, browser, clipboard |
 | Inbound adapter | MCP server |
 | Composition root | `cmd/mediumpilot/main.go` |
 
@@ -44,6 +42,8 @@ flowchart LR
     mcp --> domain
     rss --> domain
     fs --> domain
+    br --> domain
+    cb --> domain
     main --> config
     main --> mcp
     main --> services
@@ -80,30 +80,63 @@ All paths except the composition root are under `internal/`.
 
 | Package | Responsibility | May import |
 | --- | --- | --- |
-| `domain` | Entities, validation, sentinel errors | Standard library, no I/O |
+| `domain` | Entities, validation, search matching, sentinel errors | Standard library, no I/O |
 | `application/ports` | Interfaces the core needs | `domain` |
 | `application/services` | Use cases | `domain`, `ports` |
 | `adapters/inbound/mcp` | Schemas, thin handlers, error translation | `services`, `domain`, MCP SDK |
-| `adapters/outbound/medium` | Fetch and parse RSS | `domain`, gofeed |
+| `adapters/outbound/medium` | Fetch and parse RSS | `domain`, gofeed, `x/net/html` |
 | `adapters/outbound/filesystem` | Markdown files, frontmatter, atomic writes | `domain`, standard library |
-| `adapters/outbound/browser` | Open allowed URLs | Standard library |
-| `adapters/outbound/clipboard` | Copy text | Standard library |
+| `adapters/outbound/browser` | Open allowed URLs | `domain`, standard library |
+| `adapters/outbound/clipboard` | Copy text | `domain`, standard library |
 | `config` | Load and validate settings | Standard library |
 | `cmd/mediumpilot` | Wiring, logging, shutdown | Everything |
 
-Tests sit beside the code they cover. RSS fixtures live in `adapters/outbound/medium/testdata/`, so no test needs a live feed. Phase 3 adds a test that fails if the core imports an adapter, the MCP SDK or gofeed.
+Tests sit beside the code they cover. RSS fixtures live in `adapters/outbound/medium/testdata/`, so no test needs a live feed. `internal/architecture_test.go` enforces this table: it fails when a package imports something that is not listed for it.
 
-## Rules at the boundaries
+## Why each port exists
 
-- **Errors:** the MCP SDK sends a handler's error text to the client, so the MCP adapter translates errors to safe messages first. A raw wrapped error could expose filesystem paths.
-- **Logs:** logs go to stderr. Stdout carries the MCP protocol.
-- **URLs:** the feed comes from configuration, never from a tool argument, so a tool call cannot make the server fetch an arbitrary URL.
-- **Commands:** browser and clipboard commands are fixed. User-controlled text is never used to build a command.
+| Port | External system it hides | What a second implementation could be |
+| --- | --- | --- |
+| `ArticleRepository` | The network and the feed format | Another feed, or a cache in front of the RSS one |
+| `DraftRepository` | The disk and the file format | SQLite or a Git repository |
+| `Browser` | Platform-specific launchers | Linux or Windows support |
+| `Clipboard` | Platform-specific programs | Rich-text copying |
+
+Each one is also what lets the services be tested without a network, disk or desktop. The clock and the ID suffix are plain functions, because an interface would add nothing.
+
+## Security
+
+| Risk | Protection |
+| --- | --- |
+| Path traversal and unsafe filenames | Draft IDs allow only `a-z`, `0-9` and hyphens, and all file access goes through `os.Root`, which also refuses symbolic links that lead outside. |
+| Overwriting drafts | A finished temporary file is hard-linked into place, which fails if the name exists. Filesystems without hard links use an exclusive create instead. |
+| Reading by other users | New directories have mode `0700` and files `0600`. |
+| Arbitrary URLs | No tool accepts a URL. The browser adapter allows only `https://medium.com`. The feed comes from configuration, must be https, and may redirect only to https. |
+| Command injection | Programs are absolute paths fixed in the code, run without a shell. Draft text travels on standard input. |
+| Oversized or malformed feeds | Responses are limited to 10 MiB and to the configured time. An unusable item is skipped. |
+| Untrusted article content | Markup and scripts are removed, and the server tells the client to treat article text as data. Prompt injection through plain text remains possible, so keep an eye on what Claude does after reading articles. |
+| Leaking details to the client | The MCP SDK sends a handler's error text to the client, so the MCP adapter replaces every error with a known safe message. |
+| Private text in logs | Logs hold ids, sizes, durations and errors, never article or draft text. They go to stderr, because stdout carries the MCP protocol. |
+
+## Adding a storage adapter
+
+1. Create a package under `internal/adapters/outbound/`, for example `sqlite`.
+2. Implement `Create`, `Get` and `List` as `ports.DraftRepository` documents them, including the `domain` errors they return.
+3. Construct it in `cmd/mediumpilot/main.go` in place of `filesystem.NewDraftRepository`.
+4. Add the package and its imports to `internal/architecture_test.go`.
+
+No service or MCP tool changes.
+
+## Adding an inbound adapter
+
+1. Create a package under `internal/adapters/inbound/`, for example `cli`.
+2. Take the services as constructor arguments, translate input into service calls, and translate errors as `mcp/errors.go` does.
+3. Start it from `main.go`, or from a second program under `cmd/`.
+4. Add the package and its imports to `internal/architecture_test.go`.
 
 ## Known limitations
 
-These describe Medium's behaviour from general knowledge and still need checking against the live site:
+The README lists the limits that follow from RSS and manual publishing. Two notes for developers:
 
-- The feed holds roughly the 10 latest posts, and search covers only what the feed returns.
-- Feed content may be partial, especially for member-only posts.
-- Medium's editor may show pasted Markdown literally instead of formatting it. Phase 7 revisits this.
+- Every article tool call fetches the feed again. If that turns out to be too much traffic, a cache can wrap `ArticleRepository`.
+- Listing drafts reads every draft file, which is fine for hundreds of drafts and not meant for many thousands.
