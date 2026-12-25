@@ -21,6 +21,8 @@ func TestRender(t *testing.T) {
 		{"ordered list keeps numbers across a split", "3. a\n\n   ```\n   x\n   ```\n4. b", `<ol start="3"><li>a</li></ol><pre>x</pre><ol start="4"><li>b</li></ol>`},
 		{"comment keeps lists apart", "- a\n\n<!-- -->\n\n- b", "<ul><li>a</li></ul><ul><li>b</li></ul>"},
 		{"code block", "```go\nfunc f() {\n\treturn a < b\n}\n```", "<pre>func f() {<br>    return a &lt; b<br>}</pre>"},
+		{"blank code lines keep one block", "```\na\n\n\nb\n```", "<pre>a<br> <br> <br>b</pre>"},
+		{"diagram marker stays text", "<<flow.excalidraw.png>>", "<p>&lt;&lt;flow.excalidraw.png&gt;&gt;</p>"},
 		{"table becomes paragraphs", "| Day | Topic |\n| - | - |\n| 1 | Arrays |\n|  | Strings |", "<p><strong>Day:</strong> 1<br><strong>Topic:</strong> Arrays</p><p><strong>Topic:</strong> Strings</p>"},
 		{"quote per paragraph", "> one\n>\n> two", "<blockquote>one</blockquote><blockquote>two</blockquote>"},
 		{"image is a figure", "![alt](https://x.dev/a.png)", `<figure><img src="https://x.dev/a.png" alt="alt"></figure>`},

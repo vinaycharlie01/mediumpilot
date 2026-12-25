@@ -175,8 +175,12 @@ func preText(n *html.Node) string {
 		}
 	}
 	walk(n)
-	return strings.Trim(strings.ReplaceAll(b.String(), "\r", ""), "\n")
+	code := strings.ReplaceAll(b.String(), "\r", "")
+	return strings.Trim(blankLine.ReplaceAllString(code, ""), "\n")
 }
+
+// blankLine finds the space that Render puts on a blank line of code.
+var blankLine = regexp.MustCompile(`(?m)^ $`)
 
 func figure(n *html.Node) string {
 	if frame := find(n, atom.Iframe); frame != nil {
