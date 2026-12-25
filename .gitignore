@@ -1,0 +1,9 @@
+/mediumpilot
+/bin/
+/dist/
+*.test
+*.out
+.DS_Store
+.env
+# Drafts are private writing and live in ~/.mediumpilot/drafts.
+/drafts/
