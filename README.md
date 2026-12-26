@@ -17,11 +17,30 @@ It never calls a Medium API. It reads one public RSS feed and can open Medium's 
 | `medium_read_draft` | Reads one draft |
 | `medium_update_draft` | Changes the title, body or tags of a draft |
 | `medium_delete_draft` | Deletes a draft by moving it to `~/.mediumpilot/drafts/.trash/` |
-| `medium_prepare_publish` | Returns the final Markdown and the remaining steps |
+| `medium_save_diagram` | Draws an Excalidraw diagram as a PNG in the draft's folder |
+| `medium_prepare_publish` | Returns the final Markdown, the remaining steps and any diagram still missing |
 | `medium_copy_draft` | Copies the prepared draft to the clipboard |
 | `medium_open_editor` | Opens `https://medium.com/new-story` in your browser |
 
-The clipboard and browser tools work on macOS only. On other systems they return a clear error, and the other ten tools still work.
+The clipboard and browser tools work on macOS only. On other systems they return a clear error, and the other eleven tools still work.
+
+### Diagrams
+
+A draft marks the place of a diagram with a line such as `<<request-flow.excalidraw.png>>`. Claude designs the diagram, with the Excalidraw connector if you have added it, and `medium_save_diagram` turns the same elements into a PNG next to the draft:
+
+```text
+~/.mediumpilot/drafts/20260102-my-post-x1y2z3/
+├── draft.md
+└── request-flow.excalidraw.png
+```
+
+![A diagram drawn by medium_save_diagram](docs/images/sample.excalidraw.png)
+
+Images are about 2,000 pixels wide in Excalidraw's hand-drawn style. MediumPilot draws them itself, so this needs no browser, Node or internet access. It supports shapes, lines, arrows, freehand drawing and text. Embedded pictures are left out, and emoji appear as boxes; the tool reports both.
+
+The connector is optional and is added in Claude, not in MediumPilot: look for **Excalidraw** in Claude's connector list. MediumPilot never contacts it.
+
+Medium cannot take a picture from your computer through pasted text. After pasting the draft, open its folder, drag each image to its `<<…>>` line, and delete the line. In Finder, press Cmd+Shift+G and enter `~/.mediumpilot/drafts`.
 
 ### Medium's format
 
@@ -34,7 +53,8 @@ The clipboard and browser tools work on macOS only. On other systems they return
 | `**bold**`, `*italic*`, `` `code` ``, `[link](url)`, `<url>` | The same marks |
 | `- item`, `1. item` | Bulleted and numbered lists (flat: nested items move up a level) |
 | `> quote` | Quote |
-| ```` ``` ```` fenced code | Code block |
+| ```` ``` ```` fenced code | Code block; a blank line inside holds one space, so that Medium does not split the block |
+| `<<name.excalidraw.png>>` | Stays as text, for you to replace with the image |
 | `![alt](url "caption")` alone on a line | Image with caption (the image must be at a public `https` URL) |
 | `---` | Section separator |
 | A table | One paragraph of "Header: value" lines per row (Medium has no tables) |
@@ -71,7 +91,7 @@ go build -o bin/mediumpilot ./cmd/mediumpilot
    ```
 
 3. Quit Claude Desktop completely with Cmd+Q and open it again.
-4. Check that `mediumpilot` and its twelve tools appear in the list of connected tools.
+4. Check that `mediumpilot` and its thirteen tools appear in the list of connected tools.
 
 Then try these in a chat:
 
@@ -114,6 +134,8 @@ Set at most one of the four feeds. Without a feed, the article tools explain wha
 - MediumPilot changes a draft only through `medium_update_draft`, and deletes it only by moving it to `~/.mediumpilot/drafts/.trash/`. You can also edit the files in `~/.mediumpilot/drafts/` with any editor.
 
 ## Troubleshooting
+
+If Medium still splits a code block, use Medium's own code block instead: on an empty line, type three backticks, then paste the code from `draft.md` into it.
 
 MediumPilot logs to stderr, which Claude Desktop saves in `~/Library/Logs/Claude/mcp-server-mediumpilot.log`. Logs contain draft ids and errors, never article or draft text.
 

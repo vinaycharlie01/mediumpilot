@@ -45,6 +45,7 @@ const CharsetTag = `<meta charset="utf-8">`
 //   - Medium has no tables, so each table row becomes a paragraph of
 //     "Header: value" lines. It has no strikethrough, so the text stays plain.
 //   - Code blocks are <pre> with <br> between lines, and tabs become 4 spaces.
+//     A blank line holds one space, which keeps the block in one piece.
 //   - No whitespace between tags, since Medium turns it into empty blocks.
 //   - Raw HTML in the draft is left out.
 func Render(content string) (string, error) {
@@ -144,6 +145,11 @@ func (w *writer) code(n ast.Node) {
 	for i := range lines.Len() {
 		segment := lines.At(i)
 		line := strings.TrimRight(string(segment.Value(w.src)), "\r\n")
+		if line == "" {
+			// Medium stores blank lines in a code block, but pasting two <br> in a
+			// row ends the block and splits the code in two. A space prevents it.
+			line = " "
+		}
 		parts = append(parts, html.EscapeString(strings.ReplaceAll(line, "\t", "    ")))
 	}
 	w.wrap("pre", strings.Join(parts, "<br>"))

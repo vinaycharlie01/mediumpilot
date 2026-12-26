@@ -10,7 +10,7 @@ import (
 
 type createDraftInput struct {
 	Title   string   `json:"title" jsonschema:"title on a single line, at most 200 characters"`
-	Content string   `json:"content" jsonschema:"article body in Markdown, at most 1 MiB"`
+	Content string   `json:"content" jsonschema:"article body in Markdown, at most 1 MiB; put <<name.excalidraw.png>> alone on a line where a diagram belongs"`
 	Tags    []string `json:"tags,omitempty" jsonschema:"up to 5 Medium tags of at most 25 characters each; entered in Medium's publish dialog, not in the text"`
 }
 
@@ -43,6 +43,7 @@ type draftSummary struct {
 	Tags      []string `json:"tags,omitempty"`
 	CreatedAt string   `json:"created_at" jsonschema:"RFC 3339 time"`
 	UpdatedAt string   `json:"updated_at" jsonschema:"RFC 3339 time"`
+	Diagrams  []string `json:"diagrams,omitempty" jsonschema:"diagram images the text mentions; save each with medium_save_diagram"`
 }
 
 type draftsOutput struct {
@@ -58,8 +59,9 @@ type draftOutput struct {
 func (s *Server) addDraftTools() {
 	additive, closedWorld := false, false
 	addTool(s, &sdk.Tool{
-		Name:        "medium_create_draft",
-		Description: "Save a new Markdown draft on this computer. Existing drafts are never changed, and nothing is sent to Medium.",
+		Name: "medium_create_draft",
+		Description: "Save a new Markdown draft in its own folder on this computer. Mark each diagram with <<name.excalidraw.png>> and then draw it with medium_save_diagram. " +
+			"Existing drafts are never changed, and nothing is sent to Medium.",
 		Annotations: &sdk.ToolAnnotations{DestructiveHint: &additive, OpenWorldHint: &closedWorld},
 	}, s.createDraft)
 	openWorld := true
@@ -78,7 +80,7 @@ func (s *Server) addDraftTools() {
 	}, s.updateDraft)
 	addTool(s, &sdk.Tool{
 		Name: "medium_delete_draft",
-		Description: "Delete a saved draft from the drafts list. The file is moved to the .trash folder of the drafts directory, " +
+		Description: "Delete a saved draft from the drafts list. Its folder, with the images, is moved to the .trash folder of the drafts directory, " +
 			"from where the user can restore it by hand. Stories on Medium are not affected.",
 		Annotations: &sdk.ToolAnnotations{DestructiveHint: &destructive, IdempotentHint: false, OpenWorldHint: &closedWorld},
 	}, s.deleteDraft)
@@ -141,5 +143,6 @@ func toDraftSummary(draft domain.Draft) draftSummary {
 		Tags:      draft.Tags,
 		CreatedAt: formatTime(draft.CreatedAt),
 		UpdatedAt: formatTime(draft.UpdatedAt),
+		Diagrams:  draft.DiagramFiles(),
 	}
 }

@@ -248,7 +248,7 @@ func TestUpdateAndDeleteDraft(t *testing.T) {
 
 func TestPrepareDraftListsTags(t *testing.T) {
 	drafts := fakeDrafts{"a": {ID: "a", Title: "T", Content: "x", Tags: []string{"golang", "redis"}}}
-	got, err := NewPublishingService(drafts, &fakeBrowser{}, &fakeClipboard{}).PrepareDraft(t.Context(), "a")
+	got, err := NewPublishingService(drafts, fakeImages{}, &fakeBrowser{}, &fakeClipboard{}).PrepareDraft(t.Context(), "a")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -266,7 +266,7 @@ func TestPrepareDraftAddsTitleOnce(t *testing.T) {
 	}
 	for content, want := range tests {
 		drafts := fakeDrafts{"a": {ID: "a", Title: "Title", Content: content}}
-		got, err := NewPublishingService(drafts, &fakeBrowser{}, &fakeClipboard{}).PrepareDraft(t.Context(), "a")
+		got, err := NewPublishingService(drafts, fakeImages{}, &fakeBrowser{}, &fakeClipboard{}).PrepareDraft(t.Context(), "a")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -278,7 +278,7 @@ func TestPrepareDraftAddsTitleOnce(t *testing.T) {
 
 func TestPublishingService(t *testing.T) {
 	browser, clipboard := &fakeBrowser{}, &fakeClipboard{}
-	service := NewPublishingService(fakeDrafts{"a": {ID: "a", Title: "T", Content: "one two"}}, browser, clipboard)
+	service := NewPublishingService(fakeDrafts{"a": {ID: "a", Title: "T", Content: "one two"}}, fakeImages{}, browser, clipboard)
 
 	prepared, err := service.CopyDraftToClipboard(t.Context(), "a")
 	if err != nil || clipboard.content != prepared.Markdown || prepared.WordCount != 2 {
@@ -294,4 +294,60 @@ func TestPublishingService(t *testing.T) {
 	wantError(t, service.OpenMediumEditor(t.Context()), domain.ErrUnsupportedPlatform)
 	_, err = service.PrepareDraft(t.Context(), "missing")
 	wantError(t, err, domain.ErrDraftNotFound)
+}
+
+// fakeImages holds the image names of each draft.
+type fakeImages map[string][]string
+
+func (f fakeImages) SaveImage(_ context.Context, draftID, file string, _ []byte) error {
+	f[draftID] = append(f[draftID], file)
+	return nil
+}
+
+func (f fakeImages) ListImages(_ context.Context, draftID string) ([]string, error) {
+	return f[draftID], nil
+}
+
+type fakeRenderer struct{ err error }
+
+func (f fakeRenderer) Render(context.Context, string) (domain.Diagram, error) {
+	return domain.Diagram{PNG: []byte("png"), Width: 2, Height: 1}, f.err
+}
+
+func TestDiagramService(t *testing.T) {
+	drafts := fakeDrafts{"a": {ID: "a", Title: "T", Content: "Text\n\n<<flow.excalidraw.png>>\n"}}
+	images := fakeImages{}
+	service := NewDiagramService(drafts, images, fakeRenderer{})
+
+	saved, err := service.SaveDiagram(t.Context(), "a", "flow", "[]")
+	want := SavedDiagram{File: "flow.excalidraw.png", Marker: "<<flow.excalidraw.png>>", InDraft: true, Width: 2, Height: 1}
+	if err != nil || !reflect.DeepEqual(saved, want) || !slices.Contains(images["a"], want.File) {
+		t.Errorf("saved = %+v, images = %v, err = %v", saved, images, err)
+	}
+	if saved, err := service.SaveDiagram(t.Context(), "a", "other.excalidraw.png", "[]"); err != nil || saved.InDraft {
+		t.Errorf("saved = %+v, err = %v; want InDraft false", saved, err)
+	}
+	_, err = service.SaveDiagram(t.Context(), "a", "../flow", "[]")
+	wantError(t, err, domain.ErrInvalid)
+	_, err = service.SaveDiagram(t.Context(), "missing", "flow", "[]")
+	wantError(t, err, domain.ErrDraftNotFound)
+	_, err = NewDiagramService(drafts, images, fakeRenderer{err: domain.ErrInvalid}).SaveDiagram(t.Context(), "a", "bad", "x")
+	wantError(t, err, domain.ErrInvalid)
+	if len(images["a"]) != 2 {
+		t.Errorf("a failed call saved an image: %v", images)
+	}
+}
+
+func TestPrepareDraftReportsDiagrams(t *testing.T) {
+	drafts := fakeDrafts{"a": {ID: "a", Title: "T", Content: "<<one.excalidraw.png>>\n\n<<two.excalidraw.png>>"}}
+	got, err := NewPublishingService(drafts, fakeImages{"a": {"one.excalidraw.png"}}, &fakeBrowser{}, &fakeClipboard{}).PrepareDraft(t.Context(), "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got.Diagrams, []string{"one.excalidraw.png"}) || !slices.Equal(got.MissingDiagrams, []string{"two.excalidraw.png"}) {
+		t.Errorf("diagrams = %v, missing = %v", got.Diagrams, got.MissingDiagrams)
+	}
+	if !strings.Contains(got.NextSteps[0], "two.excalidraw.png") {
+		t.Errorf("first step = %q, want the missing diagram", got.NextSteps[0])
+	}
 }

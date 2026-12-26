@@ -6,6 +6,7 @@ require (
 	github.com/mmcdole/gofeed v1.7.0
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/yuin/goldmark v1.7.13
+	golang.org/x/image v0.49.0
 	golang.org/x/net v0.65.0
 )
 
